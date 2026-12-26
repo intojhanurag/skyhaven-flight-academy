@@ -1611,11 +1611,12 @@ function buildA320(ctx, o) {
       });
       // gear: doors open first, then the legs swing (nose forward, mains inboard)
       const g = clamp(s.gear ?? 1), ext = smooth((g - 0.12) / 0.8), comp = s.gearComp || [], rot = -(s.wheelRot || 0);
-      nLeg.visible = nBay.visible = g > 0.02; nLeg.rotation.x = (1 - ext) * 100 * DEG;
+      const gN = clamp(s.gearNose ?? g), extN = smooth((gN - 0.12) / 0.8);
+      nLeg.visible = nBay.visible = gN > 0.02; nLeg.rotation.x = (1 - extN) * 100 * DEG;
       nCar.position.y = nCar.userData.p0.y + clamp(comp[0] || 0, 0, 0.45); nCar.rotation.y = -(s.steer || 0);
       nWheels.rotation.x = rot;
-      const open = smooth(g / 0.12) * smooth((1 - g) / 0.12) * 78 * DEG;
-      nDoors[0].rotation.z = open * 1.1; nDoors[1].rotation.z = -open * 1.1;
+      const open = smooth(g / 0.12) * smooth((1 - g) / 0.12) * 78 * DEG, openN = smooth(gN / 0.12) * smooth((1 - gN) / 0.12) * 78 * DEG;
+      nDoors[0].rotation.z = openN * 1.1; nDoors[1].rotation.z = -openN * 1.1;
       for (const m of mains) {
         m.leg.visible = g > 0.02; m.leg.rotation.z = -m.s * (1 - ext) * 80 * DEG;
         m.car.position.y = m.car.userData.p0.y + clamp(comp[m.s > 0 ? 2 : 1] || 0, 0, 0.5);
@@ -1666,10 +1667,12 @@ function applyStep(m, s, x) {
 // Moves every node of a model from the driver values S. Only nodes with a changed driver are touched.
 function rig(root) {
   const nodes = [], was = {};
-  root.traverse((n) => { if (n.userData.steps) { n.matrixAutoUpdate = false; nodes.push({ n, st: n.userData.steps, d: [...new Set(n.userData.steps.map((s) => s.d))] }); } });
+  // the nose gear has its own channels (gearN, doorN): it can stay up when the main gear is down
+  const key = (n, d) => (/^NLG/.test(n.name) && (d === 'gear' || d === 'door') ? d + 'N' : d);
+  root.traverse((n) => { if (n.userData.steps) { n.matrixAutoUpdate = false; const k = n.userData.steps.map((s) => key(n, s.d)); nodes.push({ n, st: n.userData.steps, k, d: [...new Set(k)] }); } });
   return (S) => {
     const ch = new Set(); for (const k in S) if (S[k] !== was[k]) { ch.add(k); was[k] = S[k]; }
-    if (ch.size) for (const { n, st, d } of nodes) if (d.some((k) => ch.has(k))) { n.matrix.identity(); for (const s of st) applyStep(n.matrix, s, S[s.d] || 0); n.matrixWorldNeedsUpdate = true; }
+    if (ch.size) for (const { n, st, k, d } of nodes) if (d.some((q) => ch.has(q))) { n.matrix.identity(); st.forEach((s, i) => applyStep(n.matrix, s, S[k[i]] || 0)); n.matrixWorldNeedsUpdate = true; }
   };
 }
 
@@ -1802,18 +1805,19 @@ function hdExterior(type, g, o) {
       if (jet) {
         const g = clamp(s.gear ?? 1);
         S.gear = g; S.door = smooth(g / 0.16) * smooth((1 - g) / 0.16);                       // doors open first, the legs travel, the doors close
+        const gN = clamp(s.gearNose ?? g); S.gearN = gN; S.doorN = smooth(gN / 0.16) * smooth((1 - gN) / 0.16);
         S.elev = -(e > 0 ? e * 30 : e * 17); S.stab = -(s.trim || 0) * 6; S.rudder = clamp(s.rudder || 0, -1, 1) * 25; S.ailL = a * 25; S.ailR = -a * 25;
         S.slats = lookup([[0, 0], [0.286, 0.667], [0.43, 0.815], [0.6, 0.815], [1, 1]], S.flaps);
         const sp = clamp(s.spoilers || 0) * 45; for (let i = 1; i < 6; i++) { S['sp_l' + i] = Math.max(sp, i > 1 ? clamp((-a - 0.15) / 0.85) * 30 : 0); S['sp_r' + i] = Math.max(sp, i > 1 ? clamp((a - 0.15) / 0.85) * 30 : 0); }        // spoilers 2-5 help the ailerons
         S.rev = clamp(s.reverse || 0);
         const L = s.lights?.landing ? 1 : 0; llt = llt === null ? L : clamp(llt + Math.sign(L - llt) * Math.min(dt / 4, Math.abs(L - llt))); S.llt = llt;                 // the lamps swing out of the wing
         for (let i = 0; i < 2; i++) { const n = clamp(s.engines?.[i]?.n || 0); fans[i] = (fans[i] + n * 45 * dt) % (Math.PI * 2); S['fan' + i] = fans[i]; if (blurs[i]) { blurs[i].material.opacity = 0.9 * smooth((n - 0.05) / 0.3); blurs[i].visible = n > 0.05; } }
-        for (const n of inBay) n.visible = g > 0.01; for (const n of acts) n.visible = S.sp_l2 + S.sp_r2 > 0.1;
+        for (const n of inBay) n.visible = (/^NLG/.test(n.name) ? S.gearN : g) > 0.01; for (const n of acts) n.visible = S.sp_l2 + S.sp_r2 > 0.1;
       } else {
         S.ail = a; S.elev = -e; S.rudder = clamp(s.rudder || 0, -1, 1); S.prop = s.propAngle || 0;
         const rpm = s.propRpm || 0; prop.visible = rpm < 420; disc.visible = rpm > 250; disc.material.opacity = (0.3 + 0.7 * clamp((rpm - 250) / 500)) * (inside ? 0.26 : 0.6); disc.material.color.setScalar(s.night ? 0.08 : 1); disc.rotation.z = -S.prop * 0.13;
       }
-      move(S); lights(s.lights, t, s.night, (s.gear ?? 1) > 0.9);
+      move(S); lights(s.lights, t, s.night, (s.gearNose ?? s.gear ?? 1) > 0.9);   // the lamps on the gear are on the nose leg
       mats.uni.uCabin.value = s.lights?.cabin ? (s.night ? 0.85 : 0.02) : 0;
       mats.uni.uLogo.value = jet && s.night && s.lights?.nav ? 0.62 : 0;      // night: logo lights in the tailplane shine on the fin (NAV & LOGO switch)
       fx.forEach((f, i) => f(s.engines && s.engines[i], t)); if (inside) this.cabin?.update(s);

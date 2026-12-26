@@ -41,7 +41,7 @@ const IMPACT_DAMAGE = (e) => ({
 }[e.kind] ?? 1);
 
 // Monitor items that an investigator would call a serious incident or an incident. The rest are occurrences.
-const SERIOUS = new Set(['incursion', 'noTakeoffClr', 'offRw', 'terrain', 'stall', 'gearup', 'short', 'tcasWrong', 'redLight', 'msa', 'ban', 'reserve', 'wrongAirport', 'wrongRunway']);
+const SERIOUS = new Set(['incap', 'incursion', 'noTakeoffClr', 'offRw', 'terrain', 'stall', 'gearup', 'short', 'tcasWrong', 'redLight', 'msa', 'ban', 'reserve', 'wrongAirport', 'wrongRunway']);
 const INCIDENT = new Set(['noLandClr', 'excursion', 'overspeed', 'g', 'gpws', 'stallWarn', 'vfe', 'vle', 'cabinTO', 'cabinLdg', 'evacNeedless', 'evacEng', 'low', 'dmg_flaps', 'dmg_scrape', 'tcasLate', 'dryTank', 'smokeCall', 'nordo', 'levelBust', 'offRoute', 'fuelMayday']);
 
 const TITLES = {
@@ -266,6 +266,7 @@ export function createOutcome({ type = 'a320', mode = 'free', pax, crew, seed = 
       if (q.mayday && !seen.mayday) { seen.mayday = 1; log('MAYDAY call'); }
       if (q.pan && !seen.pan) { seen.pan = 1; log('PAN PAN call'); }
       if (q.depress && !seen.depress) { seen.depress = 1; failures.push('loss of cabin pressure'); log('Loss of cabin pressure'); }
+      if (q.incap && !seen.incap) { seen.incap = q.incap; log('Both pilots lost consciousness'); }
     }
     if (q.braceCalled != null && seen.brace !== q.braceCalled) { seen.brace = q.braceCalled; log('"Brace for impact"'); }
     if (q.remainSeated && !seen.remain) { seen.remain = 1; notes.remainT = t; log('"Cabin crew and passengers, remain seated"'); }
@@ -343,7 +344,7 @@ export function createOutcome({ type = 'a320', mode = 'free', pax, crew, seed = 
       timeline: timeline.slice().sort((a, b) => a.t - b.t), probableCause: A.cause, contributing: A.contributing, survival: saved(q, inj), trainedCrew: A.trained, captainDuties: duties,
       evacuation: { ...evac, by: evacBy, estimated: !!notes.projected }, licence: { ...lic, need: needOf(lic, type) }, flew, crewError: A.fault, route: q.route || null,
       // captain-ui: the plain facts that the report screen draws and words (no text parsing for these)
-      facts: { kind: A.kind || null, landed: flew && !!td && !lost && ac.onGround, lost: !!lost, water: !!ac.ditched, touchdown: td && { kt: Math.round(td.kt), fpm: Math.round(td.fpm) },
+      facts: { kind: A.kind || null, landed: flew && !!td && !lost && ac.onGround, lost: !!lost, incap: seen.incap || null, water: !!ac.ditched, touchdown: td && { kt: Math.round(td.kt), fpm: Math.round(td.fpm) },
         impacts: impacts.map((e) => ({ kind: e.kind, t: e.t, parts: [...(e.parts || [])], tank: e.tankOpen || null, fire: !!e.fire, fpm: Math.round(e.vsFpm || 0), g: +(e.g || 0).toFixed(1), kt: Math.round(e.speedKt || 0), pitch: Math.round(e.pitch || 0), roll: Math.round(e.roll || 0), surface: e.surface, severity: e.severity, survivable: e.survivable !== false })) },
     };
   }
@@ -387,7 +388,8 @@ export function createOutcome({ type = 'a320', mode = 'free', pax, crew, seed = 
           else if (/terrain/i.test(crashReason) || near('terrain', 90)) { title = 'Flight into terrain'; P('The aircraft was under control and was flown into the ground. The height was not checked against the terrain.'); }
           else P(`The descent was not stopped before the ground.`);
       }
-    } else if (seen.depress) { key = 'hypoxia'; title = 'Loss of cabin pressure'; what = 'The cabin lost its pressure and the crew descended.'; P('Technical failure of the cabin pressure.', false); if (turb?.hurt) add(`A vertical load of ${turb.nz.toFixed(1)} g threw people who were not in their belts.`, !turb.sign); }   // e11: the pressure is always the main cause
+    } else if (seen.incap) { key = 'hypoxia'; title = 'Loss of consciousness of the crew'; what = 'Both pilots lost consciousness in flight. The exercise stopped there, with the aircraft still in the air.'; P(seen.incap === 'smoke' ? 'The crew did not put the oxygen masks on in the smoke. Both pilots lost consciousness.' : 'The crew did not put the oxygen masks on in time after the loss of cabin pressure. Both pilots lost consciousness.'); }
+    else if (seen.depress) { key = 'hypoxia'; title = 'Loss of cabin pressure'; what = 'The cabin lost its pressure and the crew descended.'; P('Technical failure of the cabin pressure.', false); if (turb?.hurt) add(`A vertical load of ${turb.nz.toFixed(1)} g threw people who were not in their belts.`, !turb.sign); }   // e11: the pressure is always the main cause
     else if (turb && turb.hurt) { key = 'turbulence'; title = 'Injuries in the cabin'; what = `In the air a vertical load of ${turb.nz.toFixed(1)} g threw people who were not in their belts.`; P(turb.sign ? 'Strong vertical load in rough air or in a manoeuvre.' : 'The seat-belt sign was OFF during a strong vertical load. People in the cabin were not in their seats.', !turb.sign); }
     else if (q.evac?.ordered && !evac.needed) { key = 'evacuation'; title = 'Evacuation without need'; what = 'The captain ordered an evacuation after a normal stop.'; P('An evacuation was ordered. There was no fire, no smoke and no damage.'); }
     else if (seen.b0 || seen.b1) { key = 'fire'; title = 'Engine fire'; what = `The aircraft had an engine fire${ac.engines.some((e) => e.fire) ? ' that was not put out' : ' and the crew put it out'}.`; P(ac.engines.some((e) => e.fire) ? 'The engine caught fire. The fire procedure was not completed.' : 'The engine caught fire because of a technical failure.', ac.engines.some((e) => e.fire)); }
@@ -398,6 +400,7 @@ export function createOutcome({ type = 'a320', mode = 'free', pax, crew, seed = 
       else if (!flew) { title = 'No flight'; what = 'The aircraft did not leave the ground.'; }
     }
     // ---- what came before
+    if (seen.incap && (main || lost)) add('Both pilots were unconscious before the impact.');
     const landing = main && ['hard-landing', 'gear-collapse', 'tail-strike', 'wing-strike', 'pod-strike', 'overrun', 'veer-off', 'belly', 'high-energy', 'nose-gear'].includes(kind);
     if (landing && (notes.unstable || at('unstable') !== undefined) && td) add(`The approach was not stable (${notes.unstable || 'see the timeline'}). No go-around was flown.`);
     for (const k of ['gpws', 'terrain']) if (near(k, 60) && kind !== 'taxi-contact') add(`The ground proximity warning sounded ${Math.max(1, Math.round(T - at(k)))} s before the impact. The flight path was not corrected.`);

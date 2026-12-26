@@ -352,6 +352,8 @@ body:has(#modal.reporting) #menu { visibility: hidden; }
 #report .tabs button { height: 100%; padding: 0; border-radius: 0; color: #e5edf5; }
 #report .tabs .sel { color: var(--cyan); }
 #report .tabs .sel::after { content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 3px; background: currentColor; }
+#report .tabs button { padding: 0 14px; margin: 0 -14px; }
+#report .tabs .sel::after { left: 14px; right: 14px; }
 #report .tabs button:focus-visible { outline-offset: -7px; box-shadow: none; }
 :is(#report, #page) .backlink { width: 192px; justify-content: flex-end; }
 #report > main { position: absolute; inset: var(--top) var(--deck-content) var(--bot); display: grid; grid-template-columns: minmax(0, 44fr) minmax(0, 50fr); gap: 6%; align-items: center; max-width: 1580px; margin: auto; }

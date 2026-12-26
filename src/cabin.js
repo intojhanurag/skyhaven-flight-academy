@@ -42,7 +42,7 @@ export async function createCabin({ scene, acGroup, type, hooks = {} }) {
     if (n === 'lav') return { p: V(-0.60, 1.62, 12.36), yaw: 0.62, pitch: -0.42 }; const id = evac.on && evac.ex['1R'].ready && !evac.ex['1L'].ready ? 1 : -1; return evac.on ? { p: V(-id * 0.62, 2.12, -10.90), yaw: -id * 1.22, pitch: -0.46 } : { p: V(-id * 0.42, 1.66, -10.98), yaw: -id * 1.02, pitch: -0.20 };
   };
   // a fuel fire outside comes through the wall after about 60 s (the same time as in outcome.js); the first smoke is there before that. Water and an engine fire: no smoke from here
-  let burn = null; const mine = {}; function smokeIn(s) { burn = s.fuelFire && s.stopped ? burn ?? s.time : null; const k = burn === null ? 0 : clamp((s.time - burn - 45) / 45) * 0.95; return k > (s.smoke || 0) ? Object.assign(mine, s, { smoke: k, smokeSource: 'cabin' }) : s; }
+  let burn = null; const mine = {}; function smokeIn(s) { burn = s.fuelFire && s.stopped ? burn ?? s.time : null; const k = burn === null ? 0 : clamp((s.time - burn - 45) / 45) * 0.95; return k > (s.smoke || 0) ? Object.assign(mine, s, { smoke: k, smokeSource: 'cabin', wall: true }) : s; }
   // normal depth when the camera is inside. Not in the lavatory: its mirror needs the pixel tests
   let nearZ = false; function depthMode(on) { if (on === nearZ) return; nearZ = on; group.traverse((m) => { const t = m.material; if (!t?.uniforms?.uNear || !!t.defines.NEAR === on) return; if (on) t.defines.NEAR = 1; else delete t.defines.NEAR; t.needsUpdate = true; }); }
   const cabin = {

@@ -137,7 +137,7 @@ export function smartHint(s) {
   const ac = s.ac, y = ac.sys, c = ac.ctl, jet = ac.type === 'a320', sp = ac.spec.speeds;
   const cl = s.atc.clear;
   if (ac.onGround && !ac.anyEngine && !s.flags.flew) {
-    if (!y.battery) return `The aircraft is cold and dark. Press ${K('O')} to open the switch panel. Turn ON the battery.`;
+    if (!y.battery) return `Cold and dark. Open the switch panel: ${K('O')}. Battery ON.`;
     if (!y.lights.beacon) return 'Turn ON the BEACON. It warns people that the engine will start.';
     if (jet) {
       if (!ac.apuAvail) return y.apu ? 'APU is starting. Wait for AVAIL.' : 'Turn ON the APU. It gives the air to start the engines.';
@@ -154,16 +154,18 @@ export function smartHint(s) {
     const inRw = insideRunwayArea(ac.x, ac.z);
     if (!inRw && !cl.taxi) return `Press ${K('Enter')} to ask Ground for taxi clearance.`;
     if (!inRw && c.parkBrake) return `Release the parking brake: ${K('B')}. Then add a little power: hold ${K('R')}.`;
-    if (!inRw && ac.z > 110) return `Taxi to holding point A1 (follow the yellow line, west end). Steer with ${K('Q')} ${K('E')}. Brake with ${K('Space')}. Stay below ${ac.spec.limits.taxiKt} knots. Map: bottom centre.`;
-    if (!inRw && !cl.takeoff) return `Stop before the hold-short lines. Do the before-take-off checklist (${K('C')}). Then press ${K('Enter')} for take-off clearance.`;
-    if (!inRw) return 'You are cleared. Enter the runway and line up on the centreline, heading 090.';
+    if (!inRw && ac.z > 110) return ac.gs > ac.spec.limits.taxiKt * 0.5144 ? `Too fast. Brake with ${K('Space')}. Stay below ${ac.spec.limits.taxiKt} knots.` : `Follow the yellow line to holding point A1. Steer with ${K('Q')} ${K('E')}.`;
+    if (!inRw && !cl.takeoff) return ac.gs > 0.5 ? `Stop before the hold-short lines. Brake with ${K('Space')}.` : `Checklist: ${K('C')}. Then press ${K('Enter')} for take-off clearance.`;
+    if (!inRw) return 'Cleared. Line up on the centreline, heading 090.';
     if (!cl.takeoff) return `You are on the runway without a clearance. Press ${K('Enter')} now.`;
     if (c.flapIndex !== ac.spec.profile.takeoffFlaps) return `Set flaps ${ac.spec.flaps[ac.spec.profile.takeoffFlaps].label} for take-off: ${K('[')} ${K(']')}.`;
-    if (ac.ias < sp.vr - 5) return `Take-off: release brakes (${K('B')}), full power (hold ${K('R')}), keep straight with ${K('Q')} ${K('E')}. At ${sp.vr} knots pull back gently (${K('S')}).`;
-    return `Rotate! Pull back gently (${K('S')}) to ${ac.spec.profile.rotatePitch} degrees nose up.`;
+    if (c.parkBrake) return `Release the parking brake: ${K('B')}.`;
+    if (c.throttle < 0.9 && ac.ias < sp.vr - 5) return `Full power: hold ${K('R')}. Keep straight with ${K('Q')} ${K('E')}.`;
+    if (ac.ias < sp.vr - 5) return `At ${sp.vr} knots, ease back with ${K('S')}.`;
+    return `Rotate! Ease back with ${K('S')} to ${ac.spec.profile.rotatePitch} degrees nose up.`;
   }
   if (!ac.onGround) {
-    if (ac.stallWarn) return `STALL WARNING. Push the nose down (${K('W')}) and add full power (${K('R')}).`;
+    if (ac.stallWarn) return `STALL WARNING. Nose down with ${K('W')}. Full power with ${K('R')}.`;
     if (jet && c.gearDown && ac.ra > 400 && ac.vs > 300 && !s.flags.approach) return `Positive climb: gear up (${K('G')}).`;
     const geo = approachGeometry('09', ac.x, ac.y, ac.z);
     const onFinal = geo.dist > 0 && geo.dist < 12000 && Math.abs(geo.xtk) < 600 && hdgErr(s, 90) < 30;
@@ -171,18 +173,21 @@ export function smartHint(s) {
       if (!cl.land) return `You are on final. Press ${K('Enter')} for landing clearance.`;
       if (jet && !c.gearDown) return `Gear down: ${K('G')}.`;
       if (c.flapIndex < ac.spec.flaps.length - 1 && geo.dist < 7000) return `Set landing flaps: ${K(']')}. Fly ${sp.vapp} knots.`;
-      if (ac.ra < 60) return `Flare: close the throttle (${K('F')}) and pull back gently. Look at the far end of the runway.`;
-      return `Fly ${sp.vapp} knots. PAPI lights: 2 white + 2 red = correct path. More red = too low. More white = too high.`;
+      if (ac.ra < 60) return `Flare: close the throttle with ${K('F')}. Ease back gently.`;
+      if (Math.abs(geo.gsDeg) > 0.2 && geo.dist > 600) return geo.gsDeg < 0 ? 'Too low: more red than white. Add power.' : 'Too high: more white than red. Reduce power.';
+      return `Hold ${sp.vapp} knots. Aim for two white and two red.`;
     }
-    if (ac.ra < 1200 && ac.vs > 200 && ac.x > -1500 && ac.x < 6000) return jet ? `Climb at ${sp.v2 + 10}-${sp.v2 + 20} knots. At 1500 ft reduce thrust and retract the flaps (${K('[')}).` : `Climb at ${sp.vy} knots. Hold the speed with pitch. Level off at 1000 ft.`;
-    return `Circuit: fly heading 360, then 270 (runway on your left), then 180, then 090 to land. Autopilot: ${K('Z')}. Ask to land: ${K('Enter')}.`;
+    if (ac.ra < 1200 && ac.vs > 200 && ac.x > -1500 && ac.x < 6000) return jet ? `Climb at ${sp.v2 + 10} to ${sp.v2 + 20} knots. Flaps up above 1,500 feet.` : ac.ra > 800 ? 'Level off at 1,000 feet.' : `Climb at ${sp.vy} knots. Hold the speed with pitch.`;
+    const h = (ac.hdg % 360 + 360) % 360;   // the left circuit, one turn at a time
+    if (h >= 225 && h < 315 && !cl.land) return `Circuit: ask to land with ${K('Enter')}.`;
+    return `Circuit: next turn, left to heading ${h >= 315 || h < 45 ? '270. Runway on your left' : h >= 225 ? '180, after the runway end' : h >= 135 ? '090. Then land' : '360'}.`;
   }
   if (ac.onGround && s.flags.flew) {
-    if (ac.gs > 15) return `Brake with ${K('Space')}. Keep straight with ${K('Q')} ${K('E')}.${jet ? ' Hold ' + K('F') + ' for reverse thrust.' : ''}`;
-    if (onRunway(ac.x, ac.z)) return 'Leave the runway at the next exit (turn right). Then stop past the hold line.';
+    if (ac.gs > 15) return `Brake with ${K('Space')}.${jet ? ' Hold ' + K('F') + ' for reverse.' : ''} Steer with ${K('Q')} ${K('E')}.`;
+    if (onRunway(ac.x, ac.z)) return 'Leave the runway at the next exit. Stop past the hold line.';
     if (!stopped(s)) return 'Taxi to parking. Flaps up, strobes off.';
-    if (ac.anyEngine) return `Set the parking brake (${K('B')}). Shut down: ${jet ? 'ENG MASTERS off' : 'MIXTURE off, MAGNETOS off'} (panel ${K('O')}).`;
-    return 'Engines are off. Beacon OFF, battery OFF. Flight complete. Press Esc for your debrief.';
+    if (ac.anyEngine) return c.parkBrake ? `Shut down: ${jet ? 'ENG MASTERS off' : 'MIXTURE off, MAGNETOS off'}. Panel: ${K('O')}.` : `Set the parking brake: ${K('B')}.`;
+    return 'Beacon OFF, battery OFF. Then Esc for your debrief.';
   }
   return '';
 }
@@ -216,16 +221,16 @@ export function routeFailure(s, kind) {
   s.failT = s.t; if (t) s.banner(t, kind === 'hydraulics' ? 'warn' : 'caution', 6);
 }
 const FAIL_HINT = {
-  hydraulics: 'Hydraulic failure: no flaps, no spoilers, weak brakes. Slow down early. Use a long, dry runway.',
-  pitotBlocked: 'The airspeed is wrong. Hold the normal pitch and power. Compare with the ground speed.',
-  alternator: `No charging. Alternator OFF, then ON one time (${K('O')}). Then switch off what you do not need.`,
-  flapsJam: 'Move the flaps early: if they stop, land faster with the flaps where they are.',
+  hydraulics: 'No flaps, no spoilers, weak brakes. Use a long, dry runway.',
+  pitotBlocked: 'The airspeed is wrong. Hold the normal pitch and power.',
+  alternator: `No charging. Alternator OFF, then ON one time: ${K('O')}.`,
+  flapsJam: 'Move the flaps early. If they stop, land faster.',
 };
 /** One short action at a time, for the whole journey. smartHint() still helps at the stand and on the final approach. */
 export function routeHint(s) {
   const ac = s.ac, c = ac.ctl, y = ac.sys, ap = s.ap, jet = ac.type === 'a320', sp = ac.spec.speeds, A = s.atc, F = s.flight, R = F.route, r = s.route, ask = A.prompt(), E = AIRPORT.runway.ends['09'], ft = (v) => `${Math.round(v).toLocaleString('en-US')} feet`, call = `Press ${K('Enter')}: ${ask.charAt(0).toLowerCase()}${ask.slice(1)}.`;
-  const place = F.plan.next.mark?.replace(/^The /, 'the ') || F.plan.next.id;
-  const local = () => smartHint(s).replace(/^Circuit: .*/, jet ? `Follow the ILS to runway ${E.name}. Slow down early: gear and flaps before 1,000 feet.` : `Turn to runway ${E.name}. Hold 65 knots and aim at the runway numbers.`).replace('heading 090', `heading ${E.name}0`).replace(/PAPI lights: 2 white \+ 2 red/, AIRPORT.uncontrolled ? 'PAPI lights: 1 white + 1 red' : '$&').replace(' (follow the yellow line, west end)', ': follow the yellow line').replace('ask Ground', AIRPORT.uncontrolled ? 'ask Information' : 'ask Ground');
+  const place = F.plan.next.id;   // the route card shows the landmark of this point
+  const local = () => smartHint(s).replace(/^Circuit: .*/, jet ? `${E.ilsId ? 'Follow the ILS' : 'Fly by eye'} to runway ${E.name}. Gear and flaps before 1,000 feet.` : `Turn to runway ${E.name}. Hold 65 knots. Aim at the numbers.`).replace('heading 090', `heading ${E.name}0`).replace('two white and two red', AIRPORT.uncontrolled ? 'one white and one red' : '$&').replace('ask Ground', AIRPORT.uncontrolled ? 'ask Information' : 'ask Ground');
   if (ac.onGround) {
     if (r.onBlocks) return `On blocks. Finish the last checklist (${K('C')}), then ${K('Enter')} for your result.`;
     if (s.flags.flew && !ac.anyEngine && stopped(s) && !c.parkBrake) return `Set the parking brake: ${K('B')}.`;
@@ -248,20 +253,20 @@ export function routeHint(s) {
     if (jet && ac.altFt > 10000 && !s.std) return 'Above 10,000 feet: set the altimeter to STANDARD.';
     if (!ap.on && ac.ra > (jet ? 800 : 500)) return `Autopilot: ${K('Z')}. NAV follows the magenta line to ${F.plan.next.id}.`;
     if (jet && cleared && cleared > ap.altSel + 100) return `You are cleared to ${ft(cleared)}. Select it on the autopilot.`;
-    return jet ? `Climb to ${ft(cleared || R.cruiseFt)}. ${ac.altFt < 10000 ? 'Not faster than 250 knots below 10,000 feet.' : `Speed ${R.climbKt || R.cruiseKt} knots.`}` : `Climb at ${sp.vy} knots to ${ft(R.cruiseFt)}. Next point: ${place}.`;
+    return jet ? `Climb to ${ft(cleared || R.cruiseFt)}. ${ac.altFt < 10000 ? 'Not faster than 250 knots below 10,000 feet.' : `Speed ${R.climbKt || R.cruiseKt} knots.`}` : `Climb at ${sp.vy} knots to ${ft(R.cruiseFt)}. Next: ${place}.`;
   }
   if (d.todNm < 0) {
     if (jet && cleared !== null && cleared > R.cruiseFt - 300 && !F.goArounds) return 'Wait for the clearance before you descend.';
     const low = jet ? cleared ?? F.path.first[1] : F.path.first[1];
     if (jet && s.std && ac.altFt < 10000 || !s.std && Math.abs(ac.baro - qnhOf(s, true)) > 1.5) return `Set the altimeter to QNH ${qnhOf(s, true)}.`;
-    if (d.devFt > 1000) return `You are ${ft(Math.round(d.devFt / 100) * 100)} above the descent path. ${jet ? `Use the speed brake: ${K('X')}.` : 'Reduce the power.'}`;
+    if (d.devFt > 1000) return `You are ${ft(Math.round(d.devFt / 100) * 100)} above the path. ${jet ? `Speed brake: ${K('X')}.` : 'Reduce the power.'}`;
     if (ac.altFt > low + 300) return `Descend to ${ft(low)}. ${jet && ac.altFt < 10000 ? 'Not faster than 250 knots.' : jet ? 'About 300 feet for each mile.' : '500 feet per minute.'}`;
     if (jet && d.toGoNm < F.path.first[0] + 5) return `Slow down before the approach: 190 knots, flaps 1 ${K(']')}.`;
     return jet ? `Level at ${ft(low)}. Next point: ${F.plan.next.id}.` : 'Join the left circuit: keep the runway on your left.';
   }
   if (jet && ac.altFt > 10000 && !s.std) return 'Above 10,000 feet: set the altimeter to STANDARD.';
   if (d.todNm < 6 && jet && !F.goArounds) return cleared !== null && cleared < R.cruiseFt - 300 ? `Start down in ${d.todNm.toFixed(0)} miles, to ${ft(cleared)}.` : 'The descent starts soon. Ask for a lower altitude.';
-  return s.accel.max > 1 ? `Level flight. Time can go faster: ${K('.')} and ${K(',')}.` : ap.on ? `Follow the plan to ${place}. Compare the fuel with your reserve.` : `Hold ${ft(R.cruiseFt)}. Autopilot: ${K('Z')}.`;
+  return s.accel.max > 1 ? `Level flight. Time can go faster: ${K('.')} and ${K(',')}.` : ap.on ? `Fly to ${place}. Compare the fuel with your reserve.` : `Hold ${ft(R.cruiseFt)}. Autopilot: ${K('Z')}.`;
 }
 
 // ---------------------------------------------------------------------------- lessons
@@ -611,11 +616,11 @@ export const EMERGENCIES = [
     end: (s) => landedOK(s),
   },
   {
-    id: 'e11', aircraft: 'a320', title: 'Rapid decompression at 35 000 feet', group: 'Jet systems', level: 3, minutes: 7,
-    brief: 'At cruise altitude the cabin will lose pressure. The air is too thin to live. You stay conscious for about 30 seconds without oxygen.',
+    id: 'e11', aircraft: 'a320', title: 'Rapid decompression', group: 'Jet systems', level: 3, minutes: 7,
+    brief: 'At 35,000 feet the cabin will lose pressure. The air is too thin to live. You stay conscious for about 30 seconds without oxygen.',
     procedure: ['OXYGEN MASKS ON. First, before anything else. (Switch panel, key O.)', 'Emergency descent: thrust IDLE, speed brakes FULL (key X), nose down.', 'Descend at maximum speed, but below the red line (350 knots / Mach 0.82).', 'MAYDAY (key M). Squawk 7700.', 'Level off at 10 000 feet. There you can breathe.'],
     setup(s) { START.air(s, { x: -60000, z: -20000, altFt: 35000, hdg: 90, ias: 248 }); s.ap.engage(); s.ap.athr = true; s.ap.hdgSel = 90; s.ap.vert = 'ALT'; s.ap.altSel = 35000; s.ap.spdSel = 248; },
-    update(s, st) { const ac = s.ac; if (!st.active && s.t > 12) { st.active = true; st.t0 = s.t; s.banner('CABIN PRESSURE', 'warn'); s.event('crashSmall'); s.say('Bang! The cabin altitude is climbing fast. Rapid decompression.', 'crew'); } if (st.active) { if (ac.sys.masks && st.maskT === undefined) st.maskT = s.t - st.t0; if (!ac.sys.masks && ac.altFt > 14000) { st.hypo = (st.hypo || 0) + s.dt; } else st.hypo = Math.max(0, (st.hypo || 0) - s.dt * 2); s.flags.cabin = ac.altFt > 10500; s.flags.hypoxia = Math.min(1, (st.hypo || 0) / 32); if (st.hypo > 32) ac.crash('Hypoxia. Both pilots lost consciousness. The oxygen masks were not put on in time.'); if (ac.ias > 362 || ac.mach > 0.84) st.over = true; st.maxVs = Math.min(st.maxVs ?? 0, ac.vs); } },
+    update(s, st) { const ac = s.ac; if (!st.active && s.t > 12) { st.active = true; st.t0 = s.t; s.banner('CABIN PRESSURE', 'warn'); s.event('crashSmall'); s.say('Bang! The cabin altitude is climbing fast. Rapid decompression.', 'crew'); } if (st.active) { if (ac.sys.masks && st.maskT === undefined) st.maskT = s.t - st.t0; if (!ac.sys.masks && ac.altFt > 14000) { st.hypo = (st.hypo || 0) + s.dt; } else st.hypo = Math.max(0, (st.hypo || 0) - s.dt * 2); s.flags.cabin = ac.altFt > 10500; s.flags.hypoxia = Math.min(1, (st.hypo || 0) / 32); if (st.hypo > 32) s.incap ??= { t: s.t, why: 'hypoxia' }; if (ac.ias > 362 || ac.mach > 0.84) st.over = true; st.maxVs = Math.min(st.maxVs ?? 0, ac.vs); } },
     tasks: [
       task('Oxygen masks ON in 15 seconds', (s, st) => st.maskT !== undefined && st.maskT < 16),
       task('Thrust idle + speed brakes', (s, st) => (st.sb = st.sb || (s.ac.ctl.throttle < 0.1 && s.ac.surf.spoilerPos > 0.4))),

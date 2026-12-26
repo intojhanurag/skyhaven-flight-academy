@@ -60,6 +60,7 @@ You start on a **Cessna 172**, the small propeller aircraft on which most studen
 | `H` | Hints on or off | `Esc` | Pause |
 | `7` `8` `9` `0` | Cabin: prepare, brace, evacuate, remain seated | `,` `.` | Time slower, faster (cruise only) |
 | `F7` `F8` | Divert, stay on route | `Shift`+`B` | Altimeter setting |
+| `` ` `` or a click on a display | Cockpit: one display large | `K` | Full words of the instructor |
 
 The game shows the other keys when you need them.
 

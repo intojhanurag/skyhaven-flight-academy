@@ -26,7 +26,7 @@ const FILL = [[0.40, 0.44, 0.49, 0.54, 0.57, 0.62, 0.64, 0.67, 0.70, 0.72, 0.74,
 const MAX_CARDS = 520;
 const CARD = {
   type: PUFF, x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, age: 0, life: 1, wait: 0, s0: 1, s1: 1, pow: 0.6, aspect: 1, rot: 0, vr: 0, f0: 0, f1: 24, fpow: 1, fps: 0, flip: 1,
-  r: 1, g: 1, b: 1, a: 1, fin: 0.08, fout: 0.4, em: 0, em1: 0, glow: 0, drag: 0, wind: 0, up: 0, grav: 0, gy: -1e4, soft: 1, ax: 0, ay: 0, az: 0, hold: false, on: false, size: 1, fade: 1, depth: 0, big: false,
+  r: 1, g: 1, b: 1, a: 1, fin: 0.08, fout: 0.4, em: 0, em1: 0, glow: 0, drag: 0, wind: 0, up: 0, grav: 0, gy: -1e4, soft: 1, ax: 0, ay: 0, az: 0, hold: false, on: false, size: 1, fade: 1, depth: 0, big: false, len: 0, thin: 0, part: 1,   // len: at least so long along (ax, ay, az). thin: how much it loses when it gets wider. part: how much of the frame is left after it came out
 };
 const CARD_VS = /* glsl */`
   #include <common>
@@ -37,14 +37,19 @@ const CARD_VS = /* glsl */`
   void main() {
     vec2 q = position.xy; vec3 w;
     vQ = q * 2.0; vAnim = iAnim; vCol = iCol; vFx = iFx;
-    if ( dot( iAxis, iAxis ) > 0.0 ) {                     // a flame stands on its base and leans along iAxis
+    vNear.y = iShape.z;
+    if ( dot( iAxis, iAxis ) > 0.0 && abs( iAnim.x - 2.0 ) > 0.5 ) {   // smoke of a fast source: long along its way, as long as it looks from here
+      vec3 c = normalize( cameraPosition - iPos ), a = normalize( iAxis ); float k = dot( a, c ); a -= c * k; a = normalize( a + uU * 1e-4 );
+      w = iPos + cross( a, c ) * q.x * iShape.x + a * q.y * max( abs( iShape.x ), iShape.y * sqrt( max( 0.0, 1.0 - k * k ) ) ); vNear.y = atan( - dot( a, uR ), dot( a, uU ) ) + iShape.z;
+      float s = sin( iShape.z ), e = cos( iShape.z ); vQ = vec2( vQ.x * e + vQ.y * s, vQ.y * e - vQ.x * s );   // the picture is turned inside the long card: no two are the same
+    } else if ( dot( iAxis, iAxis ) > 0.0 ) {              // a flame stands on its base and leans along iAxis
       vec3 c = normalize( cameraPosition - iPos ), a = normalize( iAxis ); float k = abs( dot( a, c ) ); a = normalize( mix( a, uU, k * k * k * 0.85 ) );
       w = iPos + normalize( cross( a, c ) ) * q.x * iShape.x + a * ( q.y + 0.5 ) * iShape.y;
     } else {
       float s = sin( iShape.z ), c = cos( iShape.z ); vec2 p = vec2( q.x * c - q.y * s, q.x * s + q.y * c ) * iShape.xy;
       w = iPos + uR * p.x + uU * p.y;
     }
-    vNear = vec2( clamp( abs( iShape.x ) * 0.32, 0.5, 10.0 ), iShape.z ); vW = w;
+    vNear.x = clamp( abs( iShape.x ) * 0.32, 0.5, 10.0 ); vW = w;
     gl_Position = projectionMatrix * viewMatrix * vec4( w, 1.0 );
     #include <logdepthbuf_vertex>
   }`;
@@ -118,14 +123,14 @@ function createCards(scene, renderer) {
     },
     free(p) { p.on = false; p.hold = false; },
     /** Moves every card, sorts far to near, fills the buffers. */
-    update(dt, cam, wx, wz) {
+    update(dt0, cam, wx, wz) {
       const e = cam.matrixWorld.elements; U.uR.value.set(e[0], e[1], e[2]); U.uU.value.set(e[4], e[5], e[6]); fwd.set(-e[8], -e[9], -e[10]);
       let n = 0;
       for (let i = 0; i < live.length; i++) {
         const p = live[i];
         if (p.on && !p.hold) {
-          if (p.wait > 0) { p.wait -= dt; } else {
-            p.age += dt; if (p.age >= p.life) p.on = false;
+          if (p.wait > 0) { p.wait -= dt0; } else {
+            const dt = dt0 * p.part; p.part = 1; p.age += dt; if (p.age >= p.life) p.on = false;
             const h = p.y - (p.gy > -1e3 ? p.gy : p.y), gr = 0.6 + 0.8 * clamp(h / 150), k = p.wind ? 1 - Math.exp(-dt * p.wind) : 0;
             p.vx += (wx * gr - p.vx) * k; p.vz += (wz * gr - p.vz) * k;
             const d = p.drag ? Math.exp(-dt * p.drag) : 1; p.vy = p.up + (p.vy - p.up) * d - p.grav * dt; if (!p.wind) { p.vx *= d; p.vz *= d; }
@@ -141,13 +146,13 @@ function createCards(scene, renderer) {
       let c = 0;
       for (let i = 0; i < n; i++) {
         const p = live[i]; if (p.wait > 0) continue;
-        const k = p.hold ? 0 : p.age / p.life, [gx, gy] = GRID[p.type], N = gx * gy, f = p.fps ? (p.f0 + p.age * p.fps) % N : Math.min(lerp(p.f0, p.f1, p.fpow === 1 ? k : Math.pow(k, p.fpow)), N - 1), fa = Math.floor(f), fi = FILL[p.type], s = (p.hold ? p.size : lerp(p.s0, p.s1, Math.pow(k, p.pow))) / (fi ? lerp(fi[fa], fi[Math.min(fa + 1, 24)], f - fa) : p.type === WISP ? 0.62 : 1);
-        if (p.depth < -s) continue;
-        const a = p.a * p.fade * (p.hold ? 1 : clamp(p.age / p.fin) * clamp((1 - k) / p.fout)); if (a < 0.004) continue;
+        const k = p.hold ? 0 : p.age / p.life, [gx, gy] = GRID[p.type], N = gx * gy, f = p.fps ? (p.f0 + p.age * p.fps) % N : Math.min(lerp(p.f0, p.f1, p.fpow === 1 ? k : Math.pow(k, p.fpow)), N - 1), fa = Math.floor(f), fi = FILL[p.type], full = fi ? lerp(fi[fa], fi[Math.min(fa + 1, 24)], f - fa) : p.type === WISP ? 0.62 : 1, s = (p.hold ? p.size : lerp(p.s0, p.s1, Math.pow(k, p.pow))) / full, len = p.len / full;
+        if (p.depth < -Math.max(s, len)) continue;
+        const a = p.a * p.fade * (p.hold ? 1 : clamp(p.age / p.fin) * clamp((1 - k) / p.fout)) * (p.thin ? Math.min(1, p.s0 / (s * full)) ** p.thin : 1); if (a < 0.004) continue;   // a plume that gets wider gets thinner
         const i3 = c * 3, i4 = c * 4;
         A.pos.array[i3] = p.x; A.pos.array[i3 + 1] = p.y; A.pos.array[i3 + 2] = p.z;
         A.axis.array[i3] = p.ax; A.axis.array[i3 + 1] = p.ay; A.axis.array[i3 + 2] = p.az;
-        A.shape.array[i4] = s * p.flip; A.shape.array[i4 + 1] = s * p.aspect; A.shape.array[i4 + 2] = p.rot;
+        A.shape.array[i4] = s * p.flip; A.shape.array[i4 + 1] = len ? Math.max(s, len) : s * p.aspect; A.shape.array[i4 + 2] = p.rot;
         A.anim.array[i4] = p.type; A.anim.array[i4 + 1] = fa; A.anim.array[i4 + 2] = p.fps ? (fa + 1) % N : Math.min(fa + 1, N - 1); A.anim.array[i4 + 3] = f - fa;
         A.col.array[i4] = p.r; A.col.array[i4 + 1] = p.g; A.col.array[i4 + 2] = p.b; A.col.array[i4 + 3] = a;
         A.fx.array[i4] = p.hold ? p.em : lerp(p.em, p.em1, k); A.fx.array[i4 + 1] = p.glow; A.fx.array[i4 + 2] = Math.max(0.02, p.soft, fi || p.type === WISP ? s * 0.13 : 0); A.fx.array[i4 + 3] = p.gy;
@@ -313,7 +318,7 @@ function createBits(scene) {
         if (b.still) return; ch = true; const d = Math.exp(-dt * 0.35); b.vx *= d; b.vz *= d; b.vy -= 9.8 * dt; b.x += b.vx * dt; b.y += b.vy * dt; b.z += b.vz * dt; b.a += b.wa * dt; b.b += b.wb * dt;
         const gy = groundHeight(b.x, b.z) + 0.06;
         if (b.y < gy) { b.y = gy; if (surfAt(b.x, b.z) === 'water') { b.still = true; b.y -= 9; } b.vy = Math.abs(b.vy) * 0.32; b.vx *= 0.62; b.vz *= 0.62; b.wa *= 0.5; b.wb *= 0.5; if (Math.hypot(b.vx, b.vz) + b.vy < 1.2) { b.still = true; b.a = Math.PI / 2 + PM(0.12); b.b = PM(0.12); } }
-        if (b.trail > 0 && (b.trail -= dt) > 0 && Math.random() < dt * 14) smoke(b);
+        if (b.trail > 0 && (b.trail -= dt) > 0) smoke(b, i);
         e.set(b.a, b.b, b.c); m.compose(P.set(b.x, b.y, b.z), q.setFromEuler(e), S.set(b.sx, b.sy, 1)); mesh.setMatrixAt(i, m);
       });
       if (ch) mesh.instanceMatrix.needsUpdate = true;
@@ -433,10 +438,22 @@ export function createEffects({ scene, renderer, camera, getWorld, hooks = {} })
   // ---------------------------------------------------------------- small sources
   function puff(x, y, z, o = {}) { const g = groundHeight(x, z); return cards.add({ type: PUFF, x, y, z, gy: g - 0.1, soft: 0.8, f0: 2, f1: 23, wind: 0.8, drag: 0.8, vr: PM(0.3), ...o }); }
   const GREY = (g) => ({ r: g, g, b: g });
-  function tyreSmoke(x, z, vx, vz, n, size, dark = 0.5) { for (let i = 0; i < n; i++) puff(x + PM(0.6), groundHeight(x, z) + 0.4 + R(0.4), z + PM(0.6), { type: Math.random() < 0.5 ? WISP : PUFF, f0: R(0, 6), f1: 24, fps: 0, vx: vx * R(0.1, 0.45) + PM(1), vz: vz * R(0.1, 0.45) + PM(1), vy: R(0.4, 1.6), up: 0.5, s0: size * 0.5, s1: size * R(2, 3.2), life: R(1.6, 3.4), a: 0.5, ...GREY(dark), fin: 0.05, fout: 0.75, wind: 1.1 }); }
+  /** A source that goes on (fire, scrape, brakes). It gives `rate` puffs each second, and more when it moves through the air: the way from the last place to this one is filled,
+   *  with not more than 0.6 of a puff (`size`, metres) between two of them. So frame rate, speed and time rate make no gaps. `cap`: the most puffs in a second; a faster source gives longer puffs.
+   *  fn(x, y, z, way, speed): `way` goes into the card. A source that was off for a frame starts again at its new place. */
+  const flows = new Map();
+  function flow(key, x, y, z, dt, rate, size, cap, fn) {
+    while (flows.get(key)?.t === t) key += '+';   // two contact points with the same name
+    let o = flows.get(key); if (!o) flows.set(key, o = { x, y, z, acc: Math.random(), t: -9 }); if (t - o.t > dt * 1.01 + 1e-6 || Math.hypot(x - o.x, y - o.y, z - o.z) > 30 + 400 * dt) { o.x = x; o.y = y; o.z = z; }
+    const dx = x - o.x, dy = y - o.y, dz = z - o.z, ax = W.x * dt - dx, az = W.z * dt - dz, d = Math.hypot(ax, dy, az), sp = d / dt, gap = Math.max(size * 0.6, sp / cap), n = Math.max(rate * dt, d / gap), step = d / (n || 1), a0 = o.acc; o.acc += n;
+    const len = step > size * 0.35 ? step * 3.2 : 0, back = len * 0.42 / (d || 1);   // a long puff lies behind its source, not in front of it
+    for (let i = 1; i <= o.acc; i++) { const u = clamp((i - a0) / n); fn(o.x + dx * u + ax * back, o.y + dy * u - dy * back, o.z + dz * u + az * back, len ? { part: 1 - u, len, rot: R(6.28), ax: ax / d, ay: -dy / d, az: az / d } : { part: 1 - u }, sp); }
+    o.acc %= 1; o.x = x; o.y = y; o.z = z; o.t = t;
+  }
+  function tyreSmoke(x, z, vx, vz, n, size, dark = 0.5, way) { for (let i = 0; i < n; i++) puff(x + PM(0.6), groundHeight(x, z) + 0.4 + R(0.4), z + PM(0.6), { type: Math.random() < 0.5 ? WISP : PUFF, f0: R(0, 6), f1: 24, fps: 0, vx: vx * R(0.1, 0.45) + PM(1), vz: vz * R(0.1, 0.45) + PM(1), vy: R(0.4, 1.6), up: 0.5, s0: size * 0.5, s1: size * R(2, 3.2), life: R(1.6, 3.4), a: 0.5, ...GREY(dark), fin: 0.05, fout: 0.75, wind: 1.1, ...way }); }
   function sparks(x, y, z, vx, vz, n, power = 1) { for (let i = 0; i < n; i++) { const f = R(0.35, 0.95); streaks.add(x + PM(0.35), y + 0.06, z + PM(0.35), vx * f + PM(2.2 + 2.4 * power), R(0.2, 1 + 4.4 * power * Math.random()), vz * f + PM(2.2 + 2.4 * power), R(0.25, 0.6 + 0.75 * power), R(0.02, 0.045)); } }
-  function dust(x, z, vx, vz, n, size, wetG) { const g = groundHeight(x, z), pv = PAVED[surfAt(x, z)], c = pv ? [0.30, 0.295, 0.285] : wetG ? [0.15, 0.115, 0.08] : [0.30, 0.235, 0.155]; if (pv) n = Math.ceil(n / 2); for (let i = 0; i < n; i++) {
-    if (!wetG || pv || i % 2 || Math.random() < 0.45) puff(x + PM(1), g + 0.4, z + PM(1), { vx: vx * R(0.05, 0.35) + PM(2.5), vz: vz * R(0.05, 0.35) + PM(2.5), vy: R(0.8, wetG ? 2 : 3.6), up: 0.25, s0: size * 0.6, s1: size * R(wetG ? 1.6 : 2.6, wetG ? 2.2 : 4.4), life: R(1.6, wetG ? 2.2 : 5.5), a: wetG ? 0.34 : 0.55, r: c[0], g: c[1], b: c[2], fin: 0.1, fout: 0.75 });
+  function dust(x, z, vx, vz, n, size, wetG, way) { const g = groundHeight(x, z), pv = PAVED[surfAt(x, z)], c = pv ? [0.30, 0.295, 0.285] : wetG ? [0.15, 0.115, 0.08] : [0.30, 0.235, 0.155]; if (pv) n = Math.ceil(n / 2); for (let i = 0; i < n; i++) {
+    if (!wetG || pv || i % 2 || Math.random() < 0.45) puff(x + PM(1), g + 0.4, z + PM(1), { vx: vx * R(0.05, 0.35) + PM(2.5), vz: vz * R(0.05, 0.35) + PM(2.5), vy: R(0.8, wetG ? 2 : 3.6), up: 0.25, s0: size * 0.6, s1: size * R(wetG ? 1.6 : 2.6, wetG ? 2.2 : 4.4), life: R(1.6, wetG ? 2.2 : 5.5), a: wetG ? 0.34 : 0.55, r: c[0], g: c[1], b: c[2], fin: 0.1, fout: 0.75, ...way });
     if (!pv && Math.random() < 0.7) for (let j = wetG ? -5 : 0; j < 3; j++) { const m = Math.random() < 0.55; streaks.add(x + PM(0.8), g + 0.2, z + PM(0.8), vx * R(0.2, 0.6) + PM(3), R(2, 6.5), vz * R(0.2, 0.6) + PM(3), 1.6, R(0.05, 0.16), 1, m ? 0.055 : 0.06, m ? 0.04 : 0.085, m ? 0.025 : 0.025); }
   } }
   /** White water behind the hull: torn patches that spread and go away in about a minute. */
@@ -448,15 +465,15 @@ export function createEffects({ scene, renderer, camera, getWorld, hooks = {} })
   }
   const lay = (w) => { const g = t - w.t, z = w.r * (1 + 0.9 * smooth(0, 40, g)); w.id = marks.patch(w.id, w.x, w.z, z, z * w.q, w.turn, [1.35, 1.95, 2.7], w.a * Math.exp(-g / 22), 0.12); };
   function wakeStep() { for (let i = Math.min(4, wake.length); i > 0; i--) { const w = wake[wakeI++ % wake.length]; if (t - w.t < 80) lay(w); } }
-  function spray(x, z, vx, vz, n, size) { const g = groundHeight(x, z); for (let i = 0; i < n; i++) {
+  function spray(x, z, vx, vz, n, size, way) { const g = groundHeight(x, z); for (let i = 0; i < n; i++) {
     const side = PM(1), l = Math.hypot(vx, vz) || 1, nx = -vz / l, nz = vx / l, out = side * R(3, 11);
-    puff(x + nx * side * 1.2, g + 0.3, z + nz * side * 1.2, { type: Math.random() < 0.2 ? PUFF : WISP, f0: R(8, 30), f1: 60, vx: vx * R(0.25, 0.7) + nx * out, vz: vz * R(0.25, 0.7) + nz * out, vy: R(3, 9) * Math.sqrt(size / 4), grav: 6.5, drag: 0.35, s0: size * 0.45, s1: size * R(1.6, 2.6), life: R(1.2, 2.3), a: 0.8, r: 1.35, g: 1.4, b: 1.42, fin: 0.06, fout: 0.65, wind: 0.25, soft: 0.5 });
+    puff(x + nx * side * 1.2, g + 0.3, z + nz * side * 1.2, { type: Math.random() < 0.2 ? PUFF : WISP, f0: R(8, 30), f1: 60, vx: vx * R(0.25, 0.7) + nx * out, vz: vz * R(0.25, 0.7) + nz * out, vy: R(3, 9) * Math.sqrt(size / 4), grav: 6.5, drag: 0.35, s0: size * 0.45, s1: size * R(1.6, 2.6), life: R(1.2, 2.3), a: 0.8, r: 1.35, g: 1.4, b: 1.42, fin: 0.06, fout: 0.65, wind: 0.25, soft: 0.5, part: way?.part ?? 1 });
     for (let j = 0; j < 4; j++) streaks.add(x + nx * side, g + 0.3, z + nz * side, vx * R(0.2, 0.8) + nx * out * R(0.8, 1.8), R(3, 13) * Math.sqrt(size / 5), vz * R(0.2, 0.8) + nz * out * R(0.8, 1.8), 2.6, R(0.03, 0.09), 1, 0.8, 0.86, 0.9);
   } }
 
   /** Fine water from the tyres on a wet runway: a low veil that stays behind. */
-  function mist(x, z, vx, vz, n, size) {
-    const g = groundHeight(x, z); if (Math.random() < n) puff(x + PM(0.6), g + 0.5, z + PM(0.6), { type: WISP, f0: R(4, 34), f1: 60, vx: vx * R(0.15, 0.4) + PM(1.5), vz: vz * R(0.15, 0.4) + PM(1.5), vy: R(0.6, 2.2), s0: 1.3 * size, s1: R(5.5, 8.5) * size, life: R(1.4, 2.4), a: 0.3, ...GREY(0.8), fin: 0.12, fout: 0.85, wind: 0.6, soft: 1.4 });
+  function mist(x, z, vx, vz, dt, n, size, key) {
+    const g = groundHeight(x, z); flow(key, x, g, z, dt, n / dt, 2.6 * size, 26, (x, y, z, way) => puff(x + PM(0.6), g + 0.5, z + PM(0.6), { type: WISP, f0: R(4, 34), f1: 60, vx: vx * R(0.15, 0.4) + PM(1.5), vz: vz * R(0.15, 0.4) + PM(1.5), vy: R(0.6, 2.2), s0: 1.3 * size, s1: R(5.5, 8.5) * size, life: R(1.4, 2.4), a: 0.3, ...GREY(0.8), fin: 0.12, fout: 0.85, wind: 0.6, soft: 1.4, ...way }));
     for (let j = 0; j < 3; j++) if (Math.random() < n) streaks.add(x + PM(0.5), g + 0.15, z + PM(0.5), vx * R(0.3, 0.8) + PM(4), R(0.8, 4), vz * R(0.3, 0.8) + PM(4), 0.8, R(0.015, 0.04), 1, 0.5, 0.54, 0.57);
   }
 
@@ -465,7 +482,7 @@ export function createEffects({ scene, renderer, camera, getWorld, hooks = {} })
   function ignite(where, kind, o = {}) {
     let f = fires.find((x) => x.where === where); if (f) { if (kind === 'pool') { f.kind = 'pool'; f.max = Math.max(f.max, o.max ?? 1); } return f; }
     const P = at(), sc = jet() ? 1 : 0.36, r = o.r ?? { pool: P.pool, trail: P.pool * 0.62, engine: 1.7 * sc, brake: 0.78 * sc + 0.08, nose: 0.95 * sc + 0.1 }[kind];
-    f = { where, kind, local: o.local || (o.pos ? null : (P[where] || P.left).clone()), pos: V(), r, heat: o.heat ?? (kind === 'pool' ? 0.35 : 0.4), max: o.max ?? 1, t: 0, foam: 0, foamT: 0, acc: 0, acc2: 0, burn: 0, flames: [], part: o.part || null, patch: -1, out: false };
+    f = { where, kind, local: o.local || (o.pos ? null : (P[where] || P.left).clone()), pos: V(), r, heat: o.heat ?? (kind === 'pool' ? 0.35 : 0.4), max: o.max ?? 1, t: 0, foam: 0, foamT: 0, burn: 0, flames: [], part: o.part || null, patch: -1, out: false };
     if (o.pos) f.pos.copy(o.pos); const n = Math.round(clamp(kind === 'pool' || kind === 'trail' ? 4 + r * 1.35 : 3, 3, mode === 'full' ? 13 : 7));
     for (let i = 0; i < n; i++) { const a = i * 2.4 + R(0.6), d = Math.sqrt((i + 0.4) / n); f.flames.push({ c: null, dx: Math.cos(a) * d, dz: Math.sin(a) * d, w: R(0.62, 1.05) * (1 - 0.35 * d), h: R(1.05, 1.9) * (1.1 - 0.5 * d), ph: R(64), sp: R(22, 34) }); }
     fires.push(f); if (kind !== 'brake') hooks.audio?.loop && (level = level || 0.001); return f;
@@ -476,7 +493,7 @@ export function createEffects({ scene, renderer, camera, getWorld, hooks = {} })
     f.t += dt; const sliding = slide > 2.5 && !!f.local;
     if (f.part) f.pos.copy(f.part.group.position); else if (f.local) v.copy(f.local).applyQuaternion(model.quaternion).add(model.position), f.pos.copy(v);
     const high = f.pos.y - groundHeight(f.pos.x, f.pos.z) > 7, pool = (f.kind === 'pool' || f.kind === 'trail') && !high;   // high: it burns in the air (a wing came off)
-    const gy = groundHeight(f.pos.x, f.pos.z), low = pool || f.kind === 'nose' ? gy : f.pos.y; if (pool || f.kind === 'nose') f.pos.y = gy;
+    const gy = groundHeight(f.pos.x, f.pos.z); if (pool || f.kind === 'nose') f.pos.y = gy;
     // growth; foam brings it down by 90 % in about one minute (REALISM 1.5)
     if (f.foamT > 0) { f.foamT -= dt; f.heat *= Math.exp(-f.foam * dt); if (f.heat < 0.035) f.out = true; }
     else if (f.kind === 'brake') f.heat += ((f.t < 280 ? f.max : 0) - f.heat) * dt * 0.05;   // the tyres and the grease burn for some minutes
@@ -496,24 +513,26 @@ export function createEffects({ scene, renderer, camera, getWorld, hooks = {} })
       p.ax = W.x / (wl || 1) * lean + (sliding ? -ac.vel[1] * 0.02 : 0); p.az = W.z / (wl || 1) * lean + (sliding ? ac.vel[0] * 0.02 : 0); p.ay = 1;
       if (jl > 0) { p.ax = lerp(p.ax, -ac.vel[1], jl); p.ay = lerp(1, ac.vs * 0.00508 * -1, jl); p.az = lerp(p.az, ac.vel[0], jl); }
     }
-    // smoke: a jet-fuel fire makes thick black smoke; foam and brakes make it grey and white
-    const sc = clamp(f.r / 6.6, 0.12, 1.6), white = f.foamT > 0 ? clamp((1 - h) * 1.1) : f.kind === 'brake' ? 0.5 : 0, fast = Math.hypot(ac.vel[0], ac.vel[1]), air = high || f.kind === 'engine' && fast > 30 && !ac.onGround;
-    f.acc += dt * (air ? Math.min(26, fast / 5) : (0.9 + 1.7 * Math.sqrt(h)) * (sc < 0.4 ? 1.6 : 1) * (sliding ? Math.max(1.5, slide / 11) : 1) * (mode === 'full' ? 1 : 0.6) * share(f)) * (h > 0.02 || f.foamT > 0 ? 1 : f.out && f.t < 1e4 ? 0.35 : 0);
-    while (f.acc > 1) {
-      f.acc -= 1; const g = lerp(f.kind === 'nose' ? 0.16 : 0.028, 0.62, white * white), s0 = f.r * R(0.8, 1.6) * (0.6 + 0.55 * h), tall = (f.out ? 0.35 : 0.45 + 0.75 * h) * Math.sqrt(sc);
-      if (air) { cards.add({ type: PUFF, x: f.pos.x, y: f.pos.y, z: f.pos.z, s0: 1.4 * sc * 4, s1: 24 * sc, life: R(3, 5), a: 0.75, ...GREY(0.035), f0: 3, f1: 23, wind: 1.5, up: 0.6, drag: 0.6, fin: 0.05, fout: 0.8, vx: ac.vel[1] * 0.15, vz: -ac.vel[0] * 0.15, vr: PM(0.5) }); continue; }
-      cards.add({ type: PUFF, big: true, x: f.pos.x + PM(f.r * 0.45) + W.x * 0.15, y: Math.max(low, f.pos.y) + f.r * (0.35 + 0.35 * h), z: f.pos.z + PM(f.r * 0.45) + W.z * 0.15, s0, s1: s0 + (12 + 78 * tall) * Math.sqrt(sc) * R(0.8, 1.2), pow: 0.72,
-        life: (sliding ? 16 : 26 + 78 * tall) * (sc < 0.4 ? 0.45 : wreck.on ? 0.62 : 1) * R(0.85, 1.15), a: f.kind === 'nose' ? 0.42 : f.out ? 0.45 : 0.62 + 0.36 * h, ...GREY(g), f0: R(3, 7), f1: R(15, 18), vy: (5 + 6 * h) * Math.sqrt(sc) + 1.2, up: 1.3 * Math.sqrt(sc) + 0.5, drag: 0.055, wind: 0.22, vr: PM(0.09), fin: f.kind === 'brake' ? 0.03 : 0.3, fout: 0.55, gy: gy - 0.2, soft: 2.5 * sc, glow: 0, vx: sliding ? ac.vel[1] * 0.25 : W.x * 0.2, vz: sliding ? -ac.vel[0] * 0.25 : W.z * 0.2 });
-    }
+    // smoke: a jet-fuel fire makes thick black smoke; foam and brakes make it grey and white. A fast source in the air leaves a long thin plume in place of a column (j: 0 = column, 1 = plume)
+    const sc = clamp(f.r / 6.6, 0.12, 1.6), white = f.foamT > 0 ? clamp((1 - h) * 1.1) : f.kind === 'brake' ? 0.5 : f.out && f.kind === 'engine' ? clamp(0.9 - h * 2.6) : 0, full = mode === 'full' ? 1 : 0.6, part = share(f), body = high || f.kind === 'engine';
+    if (f.out && h <= 0 && f.foamT <= 0 && f.steam === undefined) f.steam = t;
+    const alive = h > 0.02 || f.foamT > 0 ? 1 : f.out ? (body && jl > 0 ? 0.35 * Math.exp(-(t - (f.steam ?? t)) / 40) : 0.35) : 0, size = f.r * 1.2 * (0.6 + 0.55 * h);
+    if (alive > 0.02) flow('fire' + f.where, f.pos.x, f.pos.y, f.pos.z, dt, (0.9 + 1.7 * Math.sqrt(h)) * (sc < 0.4 ? 1.6 : 1) * full * part * (body ? 1 : alive), size, Math.max(3, 30 * full * part), (x, y, z, way, sp) => {
+      const j = body ? smooth(12, 45, sp) : 0, g = lerp(f.kind === 'nose' ? 0.16 : 0.028, 0.62, white * white), s0 = size * R(0.67, 1.33), tall = (f.out ? 0.35 : 0.45 + 0.75 * h) * Math.sqrt(sc), rate = Math.min(30 * full * part, sp / (size * 0.6)), hot = Math.sqrt(sc);
+      const life = (sliding ? 16 : 26 + 78 * tall) * (sc < 0.4 ? 0.45 : wreck.on ? 0.62 : 1) * R(0.85, 1.15), long = Math.min(life, Math.max(lerp(9, 5.5, j), (sc < 0.4 ? 160 : 250) * part / Math.max(1, rate)));   // many puffs each second: they live shorter, so the number of cards has a limit
+      cards.add({ type: PUFF, big: j < 0.5, x: x + PM(f.r * 0.45) * (1 - j * 0.8) + W.x * 0.15 * (1 - j), y: y + (f.r * (0.35 + 0.35 * h)) * (1 - j), z: z + PM(f.r * 0.45) * (1 - j * 0.8) + W.z * 0.15 * (1 - j),
+        s0: lerp(s0, f.r * R(0.8, 1.05), j), s1: lerp(s0 + (12 + 78 * tall) * hot * R(0.8, 1.2) * Math.min(1, 0.3 + long / life), 58 * sc * R(0.85, 1.15), j), pow: 0.72,
+        life: lerp(long, long * R(0.92, 1.08), j), a: (f.kind === 'nose' ? 0.42 : f.out && !body ? 0.45 : 0.62 + 0.36 * h) * (body ? alive * clamp(0.25 + h * 2.5) : 1), ...GREY(g), f0: R(3, 7), f1: lerp(R(15, 18), 23, j), vy: ((5 + 6 * h) * hot + 1.2) * (1 - j), up: lerp(1.3 * hot + 0.5, 0.6, j), drag: lerp(0.055, 0.6, j), wind: lerp(0.22, 1.5, j), vr: PM(0.09), fin: f.kind === 'brake' ? 0.03 : lerp(0.3, 0.01, Math.min(1, sp / 25)), fout: lerp(0.55, 0.85, j), gy: gy - 0.2, soft: 2.5 * sc, thin: 0.4 * j,
+        vx: sliding ? ac.vel[1] * 0.25 : lerp(W.x * 0.2, ac.vel[1] * 0.12, j), vz: sliding ? -ac.vel[0] * 0.25 : lerp(W.z * 0.2, -ac.vel[0] * 0.12, j), ...way });
+    });
     // not all of it rises: a thin part stays low, goes round the body and past the windows with the wind
-    if ((pool || f.kind === 'nose') && !sliding && !wreck.on && h > 0.12 && Math.random() < dt * 2.6 * Math.sqrt(h) * share(f)) { const u = wl || 1, d = f.r * 0.6; puff(f.pos.x + W.x / u * d + PM(f.r * 0.8), gy + R(1, 4.5) * Math.sqrt(sc) + 0.5, f.pos.z + W.z / u * d + PM(f.r * 0.8), { type: PUFF, f0: R(4, 9), f1: R(18, 26), vx: W.x * 0.6, vz: W.z * 0.6, vy: 0.4, up: 0.35, wind: 0.8, drag: 0.4, s0: 1.2 + f.r * 0.25, s1: 3 + f.r * R(0.8, 1.3), life: R(9, 15), a: 0.34, ...GREY(f.foamT > 0 ? 0.4 : 0.05), fin: 0.12, fout: 0.75, soft: 1.5 }); }
+    if ((pool || f.kind === 'nose') && !sliding && !wreck.on && h > 0.12) flow('low' + f.where, f.pos.x, gy, f.pos.z, dt, 2.6 * Math.sqrt(h) * part, 1.2 + f.r * 0.25, 5 * part, (x, y, z, way) => { const u = wl || 1, d = f.r * 0.6; puff(x + W.x / u * d + PM(f.r * 0.8), gy + R(1, 4.5) * Math.sqrt(sc) + 0.5, z + W.z / u * d + PM(f.r * 0.8), { type: PUFF, f0: R(4, 9), f1: R(18, 26), vx: W.x * 0.6, vz: W.z * 0.6, vy: 0.4, up: 0.35, wind: 0.8, drag: 0.4, s0: 1.2 + f.r * 0.25, s1: 3 + f.r * R(0.8, 1.3), life: R(9, 15), a: 0.34, ...GREY(f.foamT > 0 ? 0.4 : 0.05), fin: 0.12, fout: 0.75, soft: 1.5, ...way }); });
     // glowing drops now and then
     if (pool && h > 0.3 && Math.random() < dt * 9 * h) streaks.add(f.pos.x + PM(f.r * 0.6), gy + R(1, f.r), f.pos.z + PM(f.r * 0.6), W.x * 0.6 + PM(1.5), R(3, 8), W.z * 0.6 + PM(1.5), R(1, 2.2), 0.03);
     // while it slides the tank leaves a burning line on the ground
-    if (sliding && pool) { f.acc2 += slide * dt / 2.3; while (f.acc2 > 1) { f.acc2 -= 1; const s = f.r * R(0.25, 0.95); cards.add({ type: FLAME, x: f.pos.x + PM(1.8), y: groundHeight(f.pos.x, f.pos.z) - 0.25, z: f.pos.z + PM(1.8), ax: W.x * 0.05, ay: 1, az: W.z * 0.05, s0: s, s1: s * 0.55, aspect: 1.5, life: R(3.5, 8), f0: R(64), fps: 28, em: 1.8, em1: 1.2, a: 0.95, fin: 0.15, fout: 0.5, soft: 0.6, gy }); } marks.strip('burn' + f.where, f.pos.x, f.pos.z, f.r * 0.85, [0.02, 0.018, 0.016], 0.85); }
+    if (sliding && pool) { flow('line' + f.where, f.pos.x, 0, f.pos.z, dt, 0, 3.8, 1e3, (x, y, z) => { const s = f.r * R(0.25, 0.95); cards.add({ type: FLAME, x: x + PM(1.8), y: groundHeight(x, z) - 0.25, z: z + PM(1.8), ax: W.x * 0.05, ay: 1, az: W.z * 0.05, s0: s, s1: s * 0.55, aspect: 1.5, life: R(3.5, 8), f0: R(64), fps: 28, em: 1.8, em1: 1.2, a: 0.95, fin: 0.15, fout: 0.5, soft: 0.6, gy }); }); marks.strip('burn' + f.where, f.pos.x, f.pos.z, f.r * 0.85, [0.02, 0.018, 0.016], 0.85); }
     // burnt ground
     if (pool && !sliding && f.t > 0.4) { f.burn = Math.min(1, f.burn + dt * 0.03 * (0.3 + h)); f.patch = marks.patch(f.patch, f.pos.x, f.pos.z, f.r * (0.9 + f.burn * 0.8), f.r * (0.8 + f.burn * 0.75), 0.4, [0.014, 0.013, 0.012], 0.55 + 0.4 * f.burn); }
-    if (f.out && h <= 0 && f.foamT <= 0 && !f.steam) f.steam = t;
   }
 
   // ---------------------------------------------------------------- fireball. Size and time of a hydrocarbon fireball: D = 5.8 m^(1/3) metres, T = 0.45 m^(1/3) s (m = fuel in kg that takes part)
@@ -559,11 +578,11 @@ export function createEffects({ scene, renderer, camera, getWorld, hooks = {} })
         const wat = surfAt(lx, lz) === 'water', sp = Math.hypot(b.vel.x, b.vel.z); G.position.y -= low; if (b.vel.y < -4 && !b.turn) { if (wat) spray(lx, lz, b.vel.x * 0.4, b.vel.z * 0.4, 4, jet() ? 5 : 2); else dust(lx, lz, b.vel.x, b.vel.z, 3, jet() ? 3 : 1.4, W.rain > 0.1); } if (b.vel.y < 0) b.vel.y *= -0.18;
         const f = Math.exp(-dt * (wat ? 2.4 : 0.85)); b.vel.x *= f; b.vel.z *= f; b.spin.multiplyScalar(Math.exp(-dt * 2.2)); b.turn = Math.min(1, b.turn + dt * 0.7);
         G.quaternion.slerp(b.goal, 1 - Math.exp(-dt * 2.6 * b.turn));
-        if (!wat && sp > 3) { marks.strip('w' + b.name, G.position.x, G.position.z, jet() ? 1.8 : 0.6, PAVED[surfAt(lx, lz)] ? [0.05, 0.05, 0.05] : [0.05, 0.037, 0.024], 0.8); if (PAVED[surfAt(lx, lz)]) sparks(lx, groundHeight(lx, lz), lz, b.vel.x, b.vel.z, Math.ceil(dt * 90), 0.7); else if (Math.random() < dt * 14) dust(lx, lz, b.vel.x, b.vel.z, 1, jet() ? 2.4 : 1, W.rain > 0.1); }
-        if (wat) { if (sp > 4 && Math.random() < dt * 10) spray(lx, lz, b.vel.x, b.vel.z, 1, 3); b.sink = (b.sink || 0) + dt * 0.1; G.position.y -= Math.min(b.sink, 1.4); }
+        if (!wat && sp > 3) { marks.strip('w' + b.name, G.position.x, G.position.z, jet() ? 1.8 : 0.6, PAVED[surfAt(lx, lz)] ? [0.05, 0.05, 0.05] : [0.05, 0.037, 0.024], 0.8); if (PAVED[surfAt(lx, lz)]) sparks(lx, groundHeight(lx, lz), lz, b.vel.x, b.vel.z, Math.ceil(dt * 90), 0.7); else flow('drag' + b.name, G.position.x, 0, G.position.z, dt, 14, jet() ? 2.4 : 1, 16, (x, y, z, way) => dust(x, z, b.vel.x, b.vel.z, 1, jet() ? 2.4 : 1, W.rain > 0.1, way)); }
+        if (wat) { if (sp > 4) flow('drag' + b.name, G.position.x, 0, G.position.z, dt, 10, 6, 14, (x, y, z, way) => spray(x, z, b.vel.x, b.vel.z, 1, 3, way)); b.sink = (b.sink || 0) + dt * 0.1; G.position.y -= Math.min(b.sink, 1.4); }
         else if (sp < 0.35 && b.turn >= 1 && G.quaternion.angleTo(b.goal) < 0.02) { b.rest = true; G.position.y -= jet() ? 0.12 : 0.05; }
       }
-      if (b.trail > 0) { b.trail -= dt; if (Math.random() < dt * 13) puff(G.position.x, G.position.y, G.position.z, { s0: jet() ? 3 : 1, s1: jet() ? 12 : 4, life: R(3, 6), ...GREY(0.035), a: 0.8, vx: b.vel.x * 0.2, vz: b.vel.z * 0.2, up: 2 }); }
+      if (b.trail > 0) { b.trail -= dt; const s0 = jet() ? 3 : 1; flow('part' + b.name, G.position.x, G.position.y, G.position.z, dt, 13, s0, 16, (x, y, z, way) => puff(x, y, z, { s0, s1: jet() ? 12 : 4, life: R(3, 6), ...GREY(0.035), a: 0.8, vx: b.vel.x * 0.2, vz: b.vel.z * 0.2, up: 2, ...way })); }
     }
   }
   /** The gear leg that broke stays behind: hidden on the aircraft, one wheel set rolls away. */
@@ -600,7 +619,7 @@ export function createEffects({ scene, renderer, camera, getWorld, hooks = {} })
   /** Smoke of a fire inside the cabin comes out where there is a hole: first the outflow valve under the tail, then the upper half of the open doors. */
   function cabinSmoke(dt, s) {
     const c = s?.cabin, k0 = clamp((c?.smoke || 0) * 1.4); if (!jet() || k0 < 0.08 || !ac.onGround || !model) return; const open = c.evac?.ordered ? s.t - c.evac.t - 10 : -1, k = k0 * (open > 0 ? Math.exp(-open / 150) : 1), hd = ac.hdg * Math.PI / 180, rx = Math.cos(hd), rz = Math.sin(hd);
-    const out = (x, y, z, side, rate, a, s1) => { if (Math.random() > dt * rate) return; v.set(x, y, z).applyMatrix4(model.matrixWorld); puff(v.x + PM(0.2), v.y + PM(0.15), v.z + PM(0.3), { type: PUFF, f0: R(4, 9), f1: R(18, 26), vx: rx * side * R(0.5, 1.1), vz: rz * side * R(0.5, 1.1), vy: 0.35, up: 0.9, drag: 0.5, wind: 0.5, s0: 0.75, s1: s1 * R(0.8, 1.2), pow: 0.7, life: R(5, 8), a: a * k, ...GREY(0.42), fin: 0.03, fout: 0.8, soft: 0.5 }); };
+    const out = (x, y, z, side, rate, a, s1) => { v.set(x, y, z).applyMatrix4(model.matrixWorld); flow('cabin' + x + z, v.x, v.y, v.z, dt, rate, 0.9, Math.max(8, rate), (x, y, z, way) => puff(x + PM(0.2), y + PM(0.15), z + PM(0.3), { type: PUFF, f0: R(4, 9), f1: R(18, 26), vx: rx * side * R(0.5, 1.1), vz: rz * side * R(0.5, 1.1), vy: 0.35, up: 0.9, drag: 0.5, wind: 0.5, s0: 0.75, s1: s1 * R(0.8, 1.2), pow: 0.7, life: R(5, 8), a: a * k, ...GREY(0.42), fin: 0.03, fout: 0.8, soft: 0.5, ...way })); };
     if (open < 0) return out(0.9, -1.75, 9.3, 1, 2.5, 0.22, 2.2);
     for (const [x, z] of [[-1, -11.55], [1, -11.55], [-1, 13.09], [1, 13.09]]) if (!state.fire[x < 0 ? 'left' : 'right']) out(x * 1.95, 1.75, z, x, 6 * clamp(open / 3), 0.36, 3.6);   // no door opens on the side of a fuel fire
   }
@@ -694,28 +713,28 @@ export function createEffects({ scene, renderer, camera, getWorld, hooks = {} })
     for (const p of C.points) {
       const gear = !!GEAR[p.part], up = gear && !gone.some((g) => g.p === p.part) && !/collapse|nose-gear/.test(ac.wreck?.kind || ''); if (up || sp < 0.7) continue; slide = sp;
       const L = p.load ?? 0.6, g = groundHeight(p.x, p.z);
-      if (p.surface === 'water') { soft = Math.max(soft, pw); if (Math.random() < dt * 34 * pw) spray(p.x, p.z, vx, vz, 1, (J ? 5 : 2) * (0.4 + pw)); froth(p.part, p.x, p.z, (J ? 4.2 : 1.5) * (0.6 + 0.4 * pw), 0.55 * clamp(0.3 + pw * 1.4)); continue; }
+      if (p.surface === 'water') { soft = Math.max(soft, pw); flow('spray' + p.part, p.x, g, p.z, dt, 34 * pw, 9, 40, (x, y, z, way) => spray(x, z, vx, vz, 1, (J ? 5 : 2) * (0.4 + pw), way)); froth(p.part, p.x, p.z, (J ? 4.2 : 1.5) * (0.6 + 0.4 * pw), 0.55 * clamp(0.3 + pw * 1.4)); continue; }
       if (PAVED[p.surface]) {
-        scrape = Math.max(scrape, L * pw); const n = dt * 620 * L * pw * pw * k(); sparks(p.x, g, p.z, vx, vz, Math.floor(n + Math.random()), 0.45 + 0.7 * L); if (Math.random() < dt * 20 * L * pw) tyreSmoke(p.x, p.z, vx, vz, 1, J ? 1.5 : 0.7, 0.42);
+        scrape = Math.max(scrape, L * pw); const n = dt * 620 * L * pw * pw * k(); sparks(p.x, g, p.z, vx, vz, Math.floor(n + Math.random()), 0.45 + 0.7 * L); flow('scrape' + p.part, p.x, g, p.z, dt, 20 * L * pw, J ? 1.5 : 0.7, 20, (x, y, z, way) => tyreSmoke(x, z, vx, vz, 1, J ? 1.5 : 0.7, 0.42, way));
         if (Math.random() < dt * 40 * L * pw) cards.add({ type: GLOW, x: p.x, y: g + 0.25, z: p.z, s0: J ? 4.5 : 1.8, s1: J ? 3 : 1.2, life: 0.09, fin: 0.01, fout: 0.6, r: 1, g: 0.62, b: 0.25, em: 2.2 * L, em1: 1.5 * L, a: W.night ? 0.8 : 0.45, soft: 0.1, gy: g - 0.5, vx: vx * 0.9, vz: vz * 0.9 });
         marks.strip(p.part, p.x, p.z, /Wing/.test(p.part) ? 0.25 : /Engine/.test(p.part) ? 0.8 : J ? 1.5 : 0.5, [0.055, 0.053, 0.05], 0.5 + 0.35 * L);
-      } else { soft = Math.max(soft, L * pw); if (Math.random() < dt * 22 * pw) dust(p.x, p.z, vx, vz, 1, (J ? 2.6 : 1.1) * (0.5 + pw), wetG); marks.strip(p.part, p.x, p.z, J ? 1.9 : 0.6, [0.05, 0.037, 0.022], 0.9); }
+      } else { soft = Math.max(soft, L * pw); { const s = (J ? 2.6 : 1.1) * (0.5 + pw); flow('dust' + p.part, p.x, g, p.z, dt, 22 * pw, s, 24, (x, y, z, way) => dust(x, z, vx, vz, 1, s, wetG, way)); } marks.strip(p.part, p.x, p.z, J ? 1.9 : 0.6, [0.05, 0.037, 0.022], 0.9); }
     }
     // wheels: ruts in the grass, rubber at the touch
     for (let i = 0; i < 3; i++) {
       if (!ac.gearWow[i] || gone.some((g) => g.p === ['noseGear', 'leftGear', 'rightGear'][i])) { marks.lift('g' + i); marks.lift('g' + i + 'b'); continue; } if (sp < 1) continue;
       const w = wheel(i), s = surfAt(w.x, w.z), x = w.x, z = w.z, br = ac.ctl.brake > 0.85 && sp > 6 && i > 0;
-      if (s === 'grass') { marks.strip('g' + i, x, z, J ? (i ? 1.25 : 0.7) : 0.22, [0.055, 0.04, 0.024], J ? 0.92 : 0.7); if (sp > 5 && Math.random() < dt * (J ? 13 : 4) * clamp(sp / 25)) dust(x, z, vx, vz, 1, (J ? 1.8 : 0.6) * (0.5 + pw), wetG); }
-      else if (skidT > 0 && i || br) { marks.strip('g' + i, x, z, J ? 1.0 : 0.2, [0.03, 0.03, 0.03], (skidT > 0 ? 0.5 : 0.18) * (wetG ? 0.4 : 1)); if (br && ac.damage?.tyre && Math.random() < dt * 10) tyreSmoke(x, z, vx, vz, 1, 1, 0.3); }
+      if (s === 'grass') { marks.strip('g' + i, x, z, J ? (i ? 1.25 : 0.7) : 0.22, [0.055, 0.04, 0.024], J ? 0.92 : 0.7); const d = (J ? 1.8 : 0.6) * (0.5 + pw); if (sp > 5) flow('rut' + i, x, 0, z, dt, (J ? 13 : 4) * clamp(sp / 25), d, J ? 14 : 8, (x, y, z, way) => dust(x, z, vx, vz, 1, d, wetG, way)); }
+      else if (skidT > 0 && i || br) { marks.strip('g' + i, x, z, J ? 1.0 : 0.2, [0.03, 0.03, 0.03], (skidT > 0 ? 0.5 : 0.18) * (wetG ? 0.4 : 1)); if (br && ac.damage?.tyre) flow('flat' + i, x, 0, z, dt, 10, 1, 14, (x, y, z, way) => tyreSmoke(x, z, vx, vz, 1, 1, 0.3, way)); }
       else marks.lift('g' + i);
-      if (i && wetG && PAVED[s] && sp > 16) mist(x, z, vx, vz, dt * 20 * pw, (J ? 1 : 0.4) * pw);
+      if (i && wetG && PAVED[s] && sp > 16) mist(x, z, vx, vz, dt, dt * 20 * pw, (J ? 1 : 0.4) * pw, 'mist' + i);
     }
     skidT -= dt;
     for (let i = burst.length - 1; i >= 0; i--) { const b = burst[i]; b.t -= dt; if (b.t < 0) { burst.splice(i, 1); continue; } const w = partPos(b.p); sparks(w.x, groundHeight(w.x, w.z), w.z, vx, vz, Math.ceil(b.n * dt * 2.2 * k()), b.power); }
     // hot brakes (ac.brakeT, degrees): grease and dust smoke thinly from 300; the discs are dull red from 550
     if (J && ac.brakeT) for (let i = 0; i < 2; i++) {
       const T = ac.brakeT[i]; if (T < 300 || !ac.gearWow[i + 1]) continue; const w = wheel(i + 1), burns = fires.some((f) => f.kind === 'brake' && f.heat > 0.1), h = clamp((T - 300) / 500) * (burns ? 0.35 : 1), g = clamp((T - 550) / 350); if (sp > 12) continue;
-      if (Math.random() < dt * (1.5 + 6 * h)) puff(w.x + PM(0.6), w.y + 0.55, w.z + PM(0.6), { type: WISP, f0: R(60), fps: 9, s0: 0.7, s1: 2.6 + 1.6 * h, life: R(2, 4), a: 0.04 + 0.2 * h, ...GREY(0.6), up: 0.9, wind: 0.6, fin: 0.4 });
+      flow('brake' + i, w.x, w.y + 0.55, w.z, dt, 1.5 + 6 * h, 0.9, 8, (x, y, z, way) => puff(x + PM(0.6), y, z + PM(0.6), { type: WISP, f0: R(60), fps: 9, s0: 0.7, s1: 2.6 + 1.6 * h, life: R(2, 4), a: 0.04 + 0.2 * h, ...GREY(0.6), up: 0.9, wind: 0.6, fin: 0.4, ...way }));
       if (g > 0 && Math.random() < dt * 22) cards.add({ type: GLOW, x: w.x, y: w.y + 0.5, z: w.z, s0: 1.2, s1: 1.2, life: 0.12, r: 1, g: 0.18, b: 0.03, em: 1.1, em1: 1.1, a: 0.5 * g * (W.night ? 1 : 0.35), fin: 0.03, fout: 0.4, soft: 0.05, gy: groundHeight(w.x, w.z) });
     }
     hooks.audio?.loop?.('scrape', scrape, { dist: camera.position.distanceTo(model.position), rate: 0.75 + 0.45 * pw }); hooks.audio?.loop?.('water', ditch ? Math.max(0.25, soft) : 0, { dist: camera.position.distanceTo(model.position) });
@@ -781,7 +800,7 @@ export function createEffects({ scene, renderer, camera, getWorld, hooks = {} })
         for (let i = later.length - 1; i >= 0; i--) if (later[i].t <= t) later.splice(i, 1)[0].fn();
         if (!wreck.on) groundWork(dt); else { slide = 0; hooks.audio?.loop?.('scrape', 0); }
         if (!side && state.burning && slide + (wreck.on ? 9 : 0) > 2) { const h = ac.hdg * Math.PI / 180 + Math.PI, up = (q2) => Math.sin(h + q2) * W.x - Math.cos(h + q2) * W.z; side = up(1) <= up(-1) ? 1 : -1; } swing += (side * 0.95 - swing) * (1 - Math.exp(-dt * 0.8));
-        syncFire(); engines(); if (!wreck.on) cabinSmoke(dt, s); partsStep(dt); bits.update(dt, (b) => puff(b.x, b.y, b.z, { s0: 0.6, s1: 3.2, life: 2.6, ...GREY(0.04), a: 0.7, up: 1.2 }));
+        syncFire(); engines(); if (!wreck.on) cabinSmoke(dt, s); partsStep(dt); bits.update(dt, (b, i) => flow('bit' + i, b.x, b.y, b.z, dt, 14, 0.7, 14, (x, y, z, way) => puff(x, y, z, { s0: 0.6, s1: 3.2, life: 2.6, ...GREY(0.04), a: 0.7, up: 1.2, ...way })));
         for (const f of fires) { if (f.kind === 'trail' && slide < 2.5 && f.t > 1) { f.kind = 'pool'; f.r = at().pool; } fireStep(f, dt); }
         spread(); wakeStep(); foam.update(dt); paintSoot(dt); for (const f of fires) if (f.foamT > 0 && !f.water) foamed = Math.min(1, foamed + dt * 0.016); soot.uFoamed.value = foamed;
       }
@@ -798,14 +817,14 @@ export function createEffects({ scene, renderer, camera, getWorld, hooks = {} })
     },
     reset() {
       if (warmG) { scene.remove(warmG); warmG = null; }
-      cards.clear(); streaks.clear(); marks.clear(); foam.clear(); bits.clear(); for (const b of wreck.parts) scene.remove(b.group); if (cut) for (const n in cut.parts) scene.remove(cut.parts[n].group); if (wreck.model?.children[0]) wreck.model.children[0].visible = true;
+      flows.clear(); cards.clear(); streaks.clear(); marks.clear(); foam.clear(); bits.clear(); for (const b of wreck.parts) scene.remove(b.group); if (cut) for (const n in cut.parts) scene.remove(cut.parts[n].group); if (wreck.model?.children[0]) wreck.model.children[0].visible = true;
       if (sooty) sooty.traverse((o) => { if (o.userData.clean) { o.material = o.userData.clean; delete o.userData.clean; } });
       wreck.on = false; wreck.parts.length = 0; wreck.model = null; fires.length = later.length = gone.length = burst.length = 0; for (const n in seen) delete seen[n]; wake.length = wakeN = 0; for (const n in wakeAt) delete wakeAt[n]; wreck.t0 = swing = side = 0; cut = ditch = model = engineOld = null; inside = false; warm = 0; fireKey = ''; sooty = false; prepared = null; foamed = shake = flashL = slide = level = skidT = flat = wet = 0; flatT = 0.3; t = 0;
       stats.fireballs = stats.splashes = stats.bursts = 0; stats.sounds.length = 0; soot.uAll.value = soot.uFoamed.value = 0; for (const b of soot.uBurn.value) b.w = 0; light.intensity = 0; for (const n in state.fire) state.fire[n] = false; state.smoke = state.heat = 0; state.burning = false;
       for (const n of ['fire', 'scrape', 'water', 'siren']) hooks.audio?.loop?.(n, 0);
     },
     /** route: another airport frame. Smoke in the air goes on at the same place of the world; what lies on the old airport goes. */
-    swap(a, b) { for (const p of cards.live) { const y = p.y; rebaseThing(p, a, b); p.gy += p.y - y; } streaks.clear(); marks.clear(); foam.clear(); bits.clear(); wake.length = 0; for (const n in wakeAt) delete wakeAt[n]; },
+    swap(a, b) { for (const p of cards.live) { const y = p.y; rebaseThing(p, a, b); p.gy += p.y - y; } for (const o of flows.values()) rebaseThing(o, a, b); streaks.clear(); marks.clear(); foam.clear(); bits.clear(); wake.length = 0; for (const n in wakeAt) delete wakeAt[n]; },
     dispose() { api.reset(); scene.remove(light); for (const o of [cards, streaks, marks, foam, bits]) o.dispose(); },
   };
   function torn(dt) {                                                              // the pieces go with the model; the torn ones hang a little out of line

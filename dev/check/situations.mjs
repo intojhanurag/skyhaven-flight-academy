@@ -1,7 +1,7 @@
 // The 20 situations (e15 to e34) in the real game. 1. Every one starts and stays stable for 25 s. 2. The scripted pilots of test/pilots.mjs fly them: hands on the controls, the other work with real key presses.
 // URL=http://localhost:8080/ node cdp.mjs situations.mjs      ONLY=e20,e26 for some; ALL=1 flies all 20 good ways and all 20 wrong ways.
 const PASS = ['e15', 'e16', 'e19', 'e20', 'e22', 'e23', 'e25', 'e26', 'e27', 'e28', 'e30', 'e31', 'e32'];
-const FAIL = { e15: ['occurrence'], e17: ['accident'], e25: ['accident'], e33: ['accident'], e34: ['accident'], e29: ['accident'], e30: ['incident', 'serious incident', 'accident'] };
+const FAIL = { e15: ['occurrence'], e17: ['accident'], e25: ['accident'], e33: ['accident'], e34: ['accident'], e29: ['serious incident'], e30: ['incident', 'serious incident', 'accident'] };
 const LIB = `
   const sim = window.__sim, P = await import('/test/pilots.mjs'), { EMERGENCIES, byId } = await import('/src/scenarios.js');
   const press = (code) => { for (const t of ['keydown', 'keyup']) window.dispatchEvent(new KeyboardEvent(t, { code, key: code })); };

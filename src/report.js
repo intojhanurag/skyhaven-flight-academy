@@ -155,6 +155,7 @@ function follow(r) {
 function lead(r) {
   const i = r.injuries, n = r.souls.total, k = r.facts?.kind, m = hit(r.facts, k);
   if (injured(r) || r.class === 'accident') return human(r);
+  if (r.facts?.incap) return 'Both pilots lost consciousness. Nobody flew the aircraft.';
   if (/^(normal|occurrence)$/.test(r.class)) return r.facts?.landed && r.souls.passengers ? `${Word(r.souls.passengers)} ${s(r.souls.passengers, 'passenger')} arrived safely.` : human(r);
   if (k === 'hard-landing' && m) return `No injuries. Touchdown at ${num(m.fpm)} ft/min.`;
   return n === 1 ? 'The pilot was unhurt.' : `${everyone(n)} were unhurt.`;

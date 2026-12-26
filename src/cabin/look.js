@@ -43,13 +43,21 @@ export const LIGHT = /* glsl */`
     e += vec3(1.0, 0.42, 0.12) * (uFire.x * smoothstep(1.3, -1.3, p.x) + uFire.y * smoothstep(-1.3, 1.3, p.x)) * (b.y + 0.01) * (0.75 + 0.25 * sin(uTime * 13.0 + p.z * 2.0) * sin(uTime * 7.3));      // fire outside
     return e;
   }
-  // smoke: layer from the ceiling down (uSmoke.y = its lower edge), denser near its source uSmoke.z
+  // smoke: layer from the ceiling down. uSmoke: density in the layer (1/m), height of its lower edge, z of its source, how even it is along the cabin (0 = only near the source, 1 = all of it).
+  // Six steps along the view: what you see is the smoke on the way, so the far end goes first, and the lamps light the smoke round them (halo)
   vec3 cabinAir(vec3 c, vec3 p, vec3 lit) {
     if (uSmoke.x <= 0.0 && uMist <= 0.0) return c;
-    float d = distance(p, uCam), a = uCam.y, h = p.y, lo = uSmoke.y, f; vec2 g = clamp((vec2(a, h) - lo) / 0.35 + 0.5, 0.0, 1.0);
-    f = 0.5 * (g.x + g.y); if (abs(h - a) > 0.02 && (g.x > 0.0 || g.y > 0.0)) f = clamp((max(a, h) - max(lo, min(a, h))) / abs(h - a), 0.0, 1.0);
-    float near = uSmoke.w > 0.5 ? exp(-abs(p.z - uSmoke.z) * 0.35) * 1.6 + 0.12 : 1.0, dens = uSmoke.x * near * (0.12 + f) + uMist * 0.55; vec3 sm = mix(vec3(0.24, 0.225, 0.21), vec3(0.85, 0.89, 0.93), uMist / (uMist + uSmoke.x + 1e-4)) * lit;
-    return mix(sm, c, exp(-dens * d));
+    vec3 v = p - uCam; float d = length(v);
+    if (uSmoke.x > 0.0) {
+      float T = 1.0, sum = 0.0, low = clamp(0.07 + 0.55 * uSmoke.x, 0.0, 0.92);
+      for (int i = 0; i < 6; i++) {
+        vec3 q = uCam + v * (float(i) + 0.5) / 6.0; float k = smoothstep(uSmoke.y - 0.40, uSmoke.y + 0.20, q.y + 0.07 * sin(q.z * 1.3 + q.x * 2.1 + uTime * 0.31) + 0.04 * sin(q.z * 3.1 - uTime * 0.47));
+        float a = 1.0 - exp(-uSmoke.x * mix(low, 1.0, k) * mix(exp(-abs(q.z - uSmoke.z) * 0.24) * 2.0, 1.0, uSmoke.w) * (1.0 + 0.22 * sin(q.x * 3.3 + q.z * 1.9 - uTime * 0.23) * sin(q.y * 4.1 - q.z * 1.1 + uTime * 0.37)) * d / 6.0);
+        vec2 l = vec2(abs(q.x) - 0.54, q.y - 2.28); sum += T * a * (1.0 + 2.2 * exp(-dot(l, l) * 7.0)); T *= 1.0 - a;
+      }
+      c = c * T + vec3(0.30, 0.282, 0.262) * lit * sum;
+    }
+    return mix(vec3(0.85, 0.89, 0.93) * lit, c, exp(-uMist * 0.55 * d));
   }`;
 
 // Camera inside: the cabin has a clean depth buffer for itself, so it can use normal depth (0.05 to 40 m). Log depth is written by the pixel shader, and then the GPU works on every hidden pixel too.

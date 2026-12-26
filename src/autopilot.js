@@ -35,9 +35,10 @@ export class Autopilot {
     this.pitchT = ac.pitch; this.bankT = ac.roll; this.alphaF = ac.alpha / DEG;
     ac._loop.iq = 0; this.vsC = undefined;
   }
-  disengage() { this.on = false; this.ac.external = false; this.ac.autotrim = false; this.apprArmed = false; this.locCaptured = false; this.gsCaptured = false; if (this.lat === 'LOC') this.lat = 'HDG'; if (this.vert === 'GS') this.vert = 'ALT'; }
+  disengage() { this.on = false; this.visual = false; this.ac.external = false; this.ac.autotrim = false; this.apprArmed = false; this.locCaptured = false; this.gsCaptured = false; if (this.lat === 'LOC') this.lat = 'HDG'; if (this.vert === 'GS') this.vert = 'ALT'; }
 
-  armApproach(end = '09') { this.ilsEnd = end; this.apprArmed = true; this.locCaptured = false; this.gsCaptured = false; }
+  /** visual: the pilot of the demonstration flies this approach by eye. The same guidance moves the controls, but it is not an ILS: the displays must show no autopilot mode and no ILS (a runway without an ILS is always visual). */
+  armApproach(end = '09', visual = false) { this.ilsEnd = end; this.apprArmed = true; this.locCaptured = false; this.gsCaptured = false; this.visual = visual || !AIRPORT.runway.ends[end].ilsId; }
 
   geo() { const ac = this.ac; return approachGeometry(this.ilsEnd, ac.x, ac.y - ac.spec.cgHeight, ac.z); }
 
@@ -429,7 +430,7 @@ export class AIPilot {
     if (ac.x < pr.baseX + this._turnRadius(jet ? 25 : 20) * 1.05) {
       ap.hdgSel = 180;
       if (jet) { ap.spdSel = 180; ac.ctl.flapIndex = 2; this.say('Left turn to heading 180: the base leg. Flaps 2, speed 180 knots.', 'pilot', 'Base leg | Heading 180, flaps 2, 180 knots.'); }
-      else { ap.spdSel = 72; ac.ctl.flapIndex = 2; ap.armApproach('09'); this.say('Left turn to the base leg. Flaps 20, speed 70 knots. I look at the runway to judge when to turn final.', 'pilot', 'Base leg | Flaps 20, 70 knots. Look at the runway.'); }
+      else { ap.spdSel = 72; ac.ctl.flapIndex = 2; ap.armApproach('09', true); this.say('Left turn to the base leg. Flaps 20, speed 70 knots. I look at the runway to judge when to turn final.', 'pilot', 'Base leg | Flaps 20, 70 knots. Look at the runway.'); }
       this.go('base', 'Base leg');
     }
   }

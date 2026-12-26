@@ -1358,12 +1358,18 @@ function engG1000(c, d, t) {
 const SCREEN_W = [500, 440, 380], SCREEN_H = 400, STRIP = 0.2;
 
 export function createPanel(canvas) {
-  const ctx = canvas.getContext('2d');
+  const ctx = canvas.getContext('2d'), cx0 = ctx;
   const bezel = document.createElement('canvas');
   const scr = [{ x: 0, y: 0, w: 0, h: 0, k: 1 }, { x: 0, y: 0, w: 0, h: 0, k: 1 }, { x: 0, y: 0, w: 0, h: 0, k: 1 }];
   const lamp = { x: 0, w: 0, h: 0, y1: 0, y2: 0 };
   const logged = [false, false, false];
   let cw = 0, ch = 0, dpr = 0;
+  // Reading mode: one display again, large, over the view. A click on a display (or the key in main.js) opens it. A click on the large one closes it.
+  const big = document.createElement('canvas'), bx = big.getContext('2d'); big.id = 'panelZoom'; canvas.after(big);
+  let zoomed = -1;
+  function zoom(i = (zoomed + 2) % 4 - 1) { zoomed = i === zoomed ? -1 : i; big.classList.toggle('on', zoomed >= 0); return zoomed; }
+  canvas.addEventListener('click', (e) => { const r = canvas.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top; zoom(scr.findIndex((s) => x >= s.x && x < s.x + s.w && y >= s.y && y < s.y + s.h)); });
+  big.addEventListener('click', () => zoom(-1));
 
   function lampDraw(c, y, col, dark, lit, l1, l2) {
     rrect(c, lamp.x, y, lamp.w, lamp.h, 3);
@@ -1421,8 +1427,7 @@ export function createPanel(canvas) {
     if (w !== cw || h !== ch || r !== dpr) setSize(w, h, r);
   }
 
-  function screen(i, fn, d, t) {
-    const s = scr[i];
+  function screen(i, fn, d, t, ctx = cx0, s = scr[i]) {
     ctx.save();
     ctx.beginPath(); ctx.rect(s.x, s.y, s.w, s.h); ctx.clip();
     ctx.translate(s.x, s.y); ctx.scale(s.k, s.k);
@@ -1454,10 +1459,17 @@ export function createPanel(canvas) {
     screen(0, a320 ? pfdA320 : pfdG1000, d, t);
     screen(1, a320 ? ndA320 : mapG1000, d, t);
     screen(2, a320 ? ewdA320 : engG1000, d, t);
+    if (zoomed >= 0) {   // 12 units of text are 12 pixels or more here
+      const h = Math.max(300, Math.min(window.innerHeight - 48, (window.innerWidth - 48) * SCREEN_H / SCREEN_W[zoomed], 720)), k = h / SCREEN_H, w = SCREEN_W[zoomed] * k;
+      const bw = Math.round(w * dpr), bh = Math.round(h * dpr);
+      if (big.width !== bw || big.height !== bh) { big.width = bw; big.height = bh; big.style.width = w + 'px'; big.style.height = h + 'px'; }
+      bx.setTransform(dpr, 0, 0, dpr, 0, 0); bx.globalAlpha = 1; bx.fillStyle = BLACK; bx.fillRect(0, 0, w, h);
+      screen(zoomed, [a320 ? pfdA320 : pfdG1000, a320 ? ndA320 : mapG1000, a320 ? ewdA320 : engG1000][zoomed], d, t, bx, { x: 0, y: 0, w, h, k });
+    }
   }
 
   function resize() { cw = 0; ch = 0; dpr = 0; check(); }
 
   check();
-  return { draw, resize };
+  return { draw, resize, zoom };
 }

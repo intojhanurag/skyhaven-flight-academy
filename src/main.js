@@ -660,7 +660,7 @@ window.addEventListener('keydown', (e) => {
   K[code] = true;
   if (FLY_KEYS.has(code)) primer.hide();
   if (code === 'Escape' || code === 'KeyP') return togglePause();
-  if (s.paused || s.ended) return;
+  if (s.paused || s.ended || s.incap) return;
   const ac = s.ac, c = ac.ctl, jet = ac.type === 'a320';
   if (CABIN_KEYS[code]) { if (!s.ai) CABIN_KEYS[code](s); return; }
   if (cam.view === 'cabin' && !duty.on && ['KeyO', 'KeyC', 'KeyK'].includes(code)) return;   // the panels are hidden here: they wait as they are
@@ -673,6 +673,7 @@ window.addEventListener('keydown', (e) => {
       if (s.cl.open && s.urgent) s.banner('Emergency procedure first', 'info', 2.5);
       break;
     case 'KeyK': toggleTranscript(); break;
+    case 'Backquote': if (cam.view === 'cockpit') panel.zoom(); break;   // one display large: next display, then off
     case 'KeyO': toggleSwitches(); break;
     case 'KeyN': if (e.shiftKey && toggleLog(s)) break;   // route-hud: Shift N = navigation log of the Cessna
       s.rangeNm = { 0.5: 1, 1: 2, 2: 5, 5: 10, 10: 20, 20: 40, 40: 0.5 }[s.rangeNm] || 2; break;
@@ -732,6 +733,7 @@ function applyInput(s, h) {
   const kr = (K.KeyD || K.ArrowRight ? 1 : 0) - (K.KeyA || K.ArrowLeft ? 1 : 0);
   const ky = (K.KeyE ? 1 : 0) - (K.KeyQ ? 1 : 0);
   const gp = readPad();
+  if (s.incap) { c.pitch = c.roll = c.yaw = 0; return; }   // unconscious: no hand on the controls
   if (s.ap.on && (kp || kr || (gp && (Math.abs(gp.pitch) > 0.4 || Math.abs(gp.roll) > 0.4)))) disengageAP(s, 'AUTOPILOT OFF — you moved the stick');
   const ax = (cur, key, rin, rout) => toward(cur, key, (key && Math.sign(key) === Math.sign(cur || key) ? rin : rout) * h);
   // a held rudder key moves the pedal slower at speed, so one tap is a small correction (a real pilot uses small pedal pressure)
@@ -821,7 +823,7 @@ $('apNav').onclick = onRoute((s) => { if (!s.ai) { s.setNav(); audio.event('clic
 $('apOn').onclick = () => S && !S.ai && toggleAP(S);
 $('apThr').onclick = () => { if (S && !S.ai) { S.ap.athr = !S.ap.athr; if (S.ap.athr) S.ap.spdSel = Math.round(S.ac.ias / 5) * 5; } };
 $('apAppr').onclick = () => { if (!S || S.ai) return; const ap = S.ap; if (ap.apprArmed) { ap.apprArmed = false; ap.locCaptured = ap.gsCaptured = false; if (ap.lat === 'LOC') { ap.lat = 'HDG'; ap.hdgSel = Math.round(S.ac.hdg); } if (ap.vert === 'GS') { ap.vert = 'ALT'; ap.altSel = Math.round(S.ac.altFt / 100) * 100; } } else if (!AIRPORT.runway.ends[ap.ilsEnd].ilsId) S.banner('No ILS at this runway — fly by eye', 'info', 3); /* route: */ else ap.armApproach(ap.ilsEnd); };
-$('apIls').onclick = () => { if (S && !S.ap.locCaptured) S.ap.ilsEnd = S.ap.ilsEnd === '09' ? '27' : '09'; };
+$('apIls').onclick = () => { if (S && !S.ai && !S.ap.locCaptured) S.ap.ilsEnd = S.ap.ilsEnd === '09' ? '27' : '09'; };
 $('apbar').addEventListener('click', (e) => {
   const k = e.target.closest('[data-ap]')?.dataset.ap; if (!k || !S || S.ai) return;
   const ap = S.ap, jet = S.ac.type === 'a320', fine = e.shiftKey;
@@ -864,7 +866,7 @@ function buildSwitches(s) {
     if (w.hold) {
       b.onpointerdown = (e) => { if (S.ai || S.paused) return; S._starterBtn = true; w.set(true); if (e.isTrusted) b.setPointerCapture(e.pointerId); };
       b.onpointerup = b.onpointercancel = b.onlostpointercapture = releaseStarter;
-    } else b.onclick = () => { if (S.ai || S.paused) return; w.set(!w.get()); audio.event('click'); };
+    } else b.onclick = () => { if (S.ai || S.paused || S.incap) return; w.set(!w.get()); audio.event('click'); };
     grid.append(b);
   }
   swTab(0);
@@ -926,7 +928,7 @@ function simulate(s, dtReal) {
     const evs = ac.events.splice(0);
     for (const e of evs) onAcEvent(s, e);
     s.cabin.update(h);
-    s.out.feed(h, { t: s.t, ac, events: evs, seatBelt: s.cabin.seatBelt, cabinSecure: s.cabin.secure, braceCalled: s.cabin.braceCalled, evac: s.cabin.evac, remainSeated: s.cabin.remainSeated, cabinStatus: s.cabinStatus || null, smoke: s.cabin.smoke, wx: s.wx, items: s.mon.items, unstable: s.mon._unstable, mayday: s.mayday, pan: s.pan, depress: !!s.flags.cabin });
+    s.out.feed(h, { t: s.t, ac, events: evs, seatBelt: s.cabin.seatBelt, cabinSecure: s.cabin.secure, braceCalled: s.cabin.braceCalled, evac: s.cabin.evac, remainSeated: s.cabin.remainSeated, cabinStatus: s.cabinStatus || null, smoke: s.cabin.smoke, wx: s.wx, items: s.mon.items, unstable: s.mon._unstable, mayday: s.mayday, pan: s.pan, depress: !!s.flags.cabin, incap: s.incap?.why });
     if (ac.crashed) continue;
     book(s, h);
     if (!s.aftermath) s.atc.update(h);   // aftermath() does it then
@@ -1085,7 +1087,7 @@ const again = () => (lastCfg.daily ? { ...lastCfg, daily: false } : lastCfg);
 
 function finish(s, res) {
   if (s.ended) return;
-  s.ended = true;
+  s.ended = true; $('vignette').style.opacity = 0;
   const ac = s.ac, it = s.item, m = s.mon.result(75);
   const crashed = ac.crashed;
   let r = { title: it ? it.title : { free: 'Free flight', watch: routeTitle(s) || 'Demonstration flight', multi: 'Shared sky', route: routeTitle(s) }[s.cfg.mode], items: m.items, good: m.good, score: m.score, pass: m.pass, grade: m.grade, text: lead(res.text || '') };
@@ -1100,7 +1102,7 @@ function finish(s, res) {
     const okN = r.tasks.filter((t) => t.ok).length;
     r.score = Math.round(okN / r.tasks.length * 100);
     r.pass = !!res.ok && !crashed && r.score >= 60;
-    r.grade = crashed ? 'ACCIDENT' : r.pass ? 'SURVIVED — CORRECT PROCEDURE' : 'SURVIVED — WITH ERRORS';
+    r.grade = crashed ? 'ACCIDENT' : s.incap ? 'UNCONSCIOUS — NO OXYGEN MASK' : r.pass ? 'SURVIVED — CORRECT PROCEDURE' : 'SURVIVED — WITH ERRORS';
     r.items = m.items.filter((i) => i.critical || i.pts >= 8);
   } else if (s.cfg.mode === 'exam') {
     r.text = crashed ? r.text : m.pass ? `Checkride passed. ${it.licence === 'PPL' ? 'You are now a private pilot.' : 'You are now type rated on the Airbus A320.'}` : m.critical ? m.cause : 'Checkride failed: below 75 points. Train the weak items and fly it again.';
@@ -1173,7 +1175,7 @@ function placeModel(s, dt) {
   s.mstate ??= { engines: ac.engines.map(() => ({})), lights: {}, gearComp: [0, 0, 0] };
   const ms = s.mstate;
   ms.elevator = ac.surf.elevator; ms.aileron = ac.surf.aileron; ms.rudder = ac.surf.rudder; ms.trim = ac.ctl.trim;
-  ms.flaps = ac.flapFrac; ms.gear = ac.surf.gearPos; ms.steer = ac.surf.steer; ms.wheelRot = ac.wheelRot;
+  ms.flaps = ac.flapFrac; ms.gear = ac.surf.gearPos; ms.gearNose = ac.fail.gearStuck === 'nose' ? 0 : undefined;   // the nose leg stays in its bay ms.steer = ac.surf.steer; ms.wheelRot = ac.wheelRot;
   ms.gearComp[0] = ac.gearComp[0]; ms.gearComp[1] = ac.gearComp[1]; ms.gearComp[2] = ac.gearComp[2];
   ms.spoilers = ac.surf.spoilerPos; ms.reverse = ac.surf.reversePos;
   ac.engines.forEach((e, i) => { const m = ms.engines[i]; m.n = jet ? e.n1 / 100 : e.rpm / 2700; m.running = e.running; m.fire = e.fire; m.smoke = e.smoke; });
@@ -1267,8 +1269,9 @@ function panelData(s) {
     Object.assign(S2, { vs0: stall, vs1: stall, vls: stall * 1.23, vmax: Math.min(fi > 0 ? sp.flaps[fi].vfe : 999, ac.surf.gearPos > 0 ? sp.limits.vle : 999, sp.limits.vmo), v1: sp.speeds.v1, vr: sp.speeds.vr, v2: sp.speeds.v2, greenDot: sp.speeds.greenDot, vapp: sp.speeds.vapp, vne: sp.limits.vmo, vno: sp.limits.vmo, vfe: fi > 0 ? sp.flaps[fi].vfe : null });
   } else Object.assign(S2, { vs0: sp.speeds.vs0, vs1: sp.speeds.vs1, vfe: 85, vno: sp.limits.vno, vne: sp.limits.vne, vr: sp.speeds.vr, vapp: sp.speeds.vapp });
   d.stall = ac.stallWarn; d.qnh = ac.baro; d.std = s.std;   // route:
-  Object.assign(d.ap, { on: ap.on, athr: ap.athr, lat: ap.on ? ap.lat : '', vert: ap.on ? (ap.vert === 'SPD' ? 'CLB' : ap.vert) : '', spdSel: ap.spdSel, hdgSel: mag(ap.hdgSel), altSel: ap.altSel, vsSel: ap.vsSel, apprArmed: ap.apprArmed, locCaptured: ap.locCaptured, gsCaptured: ap.gsCaptured });
-  d.fd = ap.on ? (d._fd ??= {}) : null;
+  const apOn = ap.on && !(ap.visual && ap.apprArmed);   // flown by eye: the hands of the pilot, no autopilot mode on the displays
+  Object.assign(d.ap, { on: apOn, athr: ap.athr, lat: apOn ? ap.lat : '', vert: apOn ? (ap.vert === 'SPD' ? 'CLB' : ap.vert) : '', spdSel: ap.spdSel, hdgSel: mag(ap.hdgSel), altSel: ap.altSel, vsSel: ap.vsSel, apprArmed: apOn && ap.apprArmed, locCaptured: apOn && ap.locCaptured, gsCaptured: apOn && ap.gsCaptured });
+  d.fd = apOn ? (d._fd ??= {}) : null;
   if (d.fd) { d.fd.pitch = ap.pitchT; d.fd.roll = ap.bankT; }
   const g = approachGeometry(ap.ilsEnd, ac.x, ac.y - sp.cgHeight, ac.z);
   const e = AIRPORT.runway.ends[ap.ilsEnd];
@@ -1542,7 +1545,7 @@ function updateUI(s, force) {
   $('rudDot').style.setProperty('--x', rud.toFixed(3));
   $('thrFill').style.transform = `scaleY(${c.throttle.toFixed(3)})`; $('revFill').style.transform = `scaleY(${(c.reverse * 0.4).toFixed(3)})`;
   $('brkFill').style.transform = `scaleY(${Math.max(c.brake, c.parkBrake ? 1 : 0).toFixed(3)})`;
-  $('vignette').style.opacity = clamp((s.flags.hypoxia || 0) * 1.15, 0, 0.97);
+  $('vignette').style.opacity = s.ended ? 0 : clamp((s.flags.hypoxia || 0) * 1.15, 0, 0.97);
   const now = performance.now(); if (now - uiLast < 110 && !force) return; uiLast = now;
 
   s._warn = buildWarnings(s);
@@ -1632,16 +1635,18 @@ function updateUI(s, force) {
   setClass('hIasC', ac.stallWarn || ac.ias > Math.min(ac.spec.limits.vne, ac.spec.limits.vmo) + 3 ? 'warn' : '');
   setText('hPwrL', jet ? 'N1' : 'RPM'); setText('hPwr', jet ? Math.round(Math.max(...ac.engines.map((e) => e.n1))) + '%' : String(Math.round(ac.engines[0].rpm / 10) * 10));
   setText('hFlap', ac.spec.flaps[c.flapIndex].label);
-  setText('hGear', s.flight && !ac.spec.gear.retractable ? 'FIXED' : gp === 1 ? 'DN' : gp === 0 ? 'UP' : 'MOV'); setClass('hGearC', gp === 1 || gp === 0 ? '' : 'caution');
+  const unsafe = gp === 1 && ac.spec.gear.retractable && (ac.fail.gearStuck === 'nose' || ac.damage.gear.some(Boolean));   // one leg is not down and locked: never "DN"
+  setText('hGear', s.flight && !ac.spec.gear.retractable ? 'FIXED' : unsafe ? 'UNSAFE' : gp === 1 ? 'DN' : gp === 0 ? 'UP' : 'MOV'); setClass('hGearC', unsafe ? 'warn' : gp === 1 || gp === 0 ? '' : 'caution');
   setText('hBrk', c.parkBrake ? 'PARK' : c.brake > 0.1 ? 'ON' : 'OFF'); setClass('hBrkC', c.parkBrake ? 'caution' : '');
   setClass('inputs', 'ui glass' + (auto ? ' auto' : ''));
   // ---- autopilot (flight control unit): green = engaged, cyan = armed
   const ap = s.ap;
-  setClass('apOn', ap.on ? 'on' : ''); setClass('apThr', ap.athr ? 'on' : '');
-  setClass('apAppr', ap.locCaptured ? 'on' : ap.apprArmed ? 'armed' : ''); setText('apAppr', ap.gsCaptured ? 'LOC G/S' : ap.locCaptured ? 'LOC' : 'APPR');
-  setText('apIls', 'ILS ' + AIRPORT.runway.ends[ap.ilsEnd].name);
+  const byEye = ap.visual && ap.apprArmed, ends = AIRPORT.runway.ends, noIls = !ends['09'].ilsId && !ends['27'].ilsId;   // by eye: no mode is lit. An airport without ILS has no approach buttons
+  setClass('apOn', ap.on && !byEye ? 'on' : ''); setClass('apThr', ap.athr ? 'on' : '');
+  setClass('apAppr', byEye ? '' : ap.locCaptured ? 'on' : ap.apprArmed ? 'armed' : ''); setText('apAppr', byEye ? 'APPR' : ap.gsCaptured ? 'LOC G/S' : ap.locCaptured ? 'LOC' : 'APPR');
+  setHidden('apAppr', noIls); setHidden('apIls', noIls); setText('apIls', 'ILS ' + ends[ap.ilsEnd].name);
   setClass('apNav', ap.on && ap.lat === 'NAV' ? 'on' : '');   // route-hud: green only while it follows the plan
-  setText('apHdg', s.flight && ap.on && /NAV|LOC/.test(ap.lat) ? '---' : pad3(mag(ap.hdgSel))); setText('apAlt', String(Math.round(ap.altSel))); setText('apVs', ap.on && ap.vert === 'VS' ? (ap.vsSel > 0 ? '+' : '') + ap.vsSel : '---'); setText('apSpd', String(Math.round(ap.spdSel)));
+  setText('apHdg', s.flight && ap.on && !byEye && /NAV|LOC/.test(ap.lat) ? '---' : pad3(mag(ap.hdgSel))); setText('apAlt', String(Math.round(ap.altSel))); setText('apVs', ap.on && ap.vert === 'VS' ? (ap.vsSel > 0 ? '+' : '') + ap.vsSel : '---'); setText('apSpd', String(Math.round(ap.spdSel)));
   // ---- overhead panel: rocker position and state of each switch
   if (s.ui.switchesOpen) {
     for (const w of s.sw) {

@@ -20,7 +20,9 @@ export class ATC {
   }
 
   /** The station on the selected frequency: its name, frequency and short call sign for the log. */
-  get station() { return this.ch === 'ground' ? { name: 'Ground', freq: AIRPORT.groundFreq, tag: 'GND' } : { name: 'Tower', freq: AIRPORT.towerFreq, tag: 'TWR' }; }
+  /** Above the tower's airspace: the en-route controller has the aircraft. */
+  get high() { const ac = this.s.ac; return !ac.onGround && ac.altFt > 10500; }
+  get station() { return this.high ? { name: 'Control', freq: '128.35', tag: 'CTL' } : this.ch === 'ground' ? { name: 'Ground', freq: AIRPORT.groundFreq, tag: 'GND' } : { name: 'Tower', freq: AIRPORT.towerFreq, tag: 'TWR' }; }
   /** The frequency follows the station that is called: "Skyhaven Ground, ..." or "Skyhaven Tower, ...". */
   tune(text) { const m = /\w (Ground|Tower)\b/.exec(text); if (m) this.ch = m[1].toLowerCase(); }
   /** Near a holding point (or on the runway): the only places to ask for take-off. */
@@ -66,6 +68,7 @@ export class ATC {
       if (!c.takeoff) return this.atHold ? 'Report "ready for departure"' : '';
       return '';
     }
+    if (this.high) return '';   // the tower is far below: no circuit call up here
     if (!c.land) return this.state === 'pattern' || this._onFinal() ? 'Request landing clearance' : 'Call the tower: inbound for landing';
     return '';
   }
@@ -127,7 +130,9 @@ export class ATC {
     s.ac.sys.xpdr = '7700';
     this.queue.length = 0;
     this._pilot(`MAYDAY, MAYDAY, MAYDAY. ${cs}. Emergency. Request immediate landing.`);
-    this._atc(`${cs}, Skyhaven Tower, roger MAYDAY. All runways are available, you are cleared to land. ${this.wind}. Emergency services are standing by.`, () => { this.clear.land = true; this.clear.enter = true; }, 3.5, 'Mayday received · Cleared to land, any runway');
+    const ok = () => { this.clear.land = true; this.clear.enter = true; }, ac = s.ac;
+    if (this.high) this._atc(`${cs}, Haven Control, roger MAYDAY. Descend when ready, no traffic below you. Skyhaven is ${Math.round(Math.hypot(ac.x, ac.z) / 1852)} miles, heading ${String(Math.round(((Math.atan2(-ac.x, ac.z) * 180 / Math.PI + 360) % 360) / 10) * 10 || 360).padStart(3, '0')}. All runways are available for you.`, ok, 3.5, 'Mayday received · Descend when ready');
+    else this._atc(`${cs}, Skyhaven Tower, roger MAYDAY. All runways are available, you are cleared to land. ${this.wind}. Emergency services are standing by.`, ok, 3.5, 'Mayday received · Cleared to land, any runway');
   }
 
   /** PAN PAN: urgent, but no direct danger (a sick passenger, one failure that is not critical). Priority, not every rule off. */
@@ -187,7 +192,7 @@ export class Cabin {
     this.smoke = Math.max(0, Math.min(b.hidden ? 1 : 0.6, this.smoke + dt * (b.out ? -1 / 500 : b.hidden ? 1 / 420 : 1 / 240)));
     if (ac.onGround) return;
     const air = !ac.sys.masks && this.smoke > 0.25; b.breath = Math.max(0, (b.breath || 0) + (air ? dt / 100 : -dt / 20)); s.flags.hypoxia = Math.min(1, b.breath);
-    if (b.breath > 1) return ac.crash('Smoke in the cockpit. Both pilots lost consciousness. The oxygen masks were not on.');
+    if (b.breath > 1) s.incap ??= { t: s.t, why: 'smoke' };
     if (b.hidden && b.t > 660 && ac.fail.fbw !== 'direct') { ac.fail.fbw = 'direct'; s.banner('F/CTL DIRECT LAW', 'warn'); }
     if (b.hidden && b.t > 900) ac.crash('The fire inside the cabin burned through the flight controls.');
   }
@@ -344,6 +349,13 @@ export class Monitor {
     const cl = s.atc.clear;
     const emergency = s.mode === 'emergency' || s.mayday;
     if (ac.crashed) return;
+    // Unconscious crew: nobody flies. The aircraft goes on as it is. No accident is invented: the exercise stops after 20 seconds.
+    if (s.incap) {
+      const smoke = s.incap.why === 'smoke'; s.flags.hypoxia = 1;
+      if (this.add('incap', 60, smoke ? 'You lost consciousness in the smoke. No oxygen mask.' : 'You lost consciousness. No oxygen mask in time.', { critical: true, cooldown: 1e9 })) s.banner('YOU LOST CONSCIOUSNESS', 'warn');
+      if (s.t - s.incap.t > 20) s.endRes ??= { ok: false, text: `Both pilots lost consciousness${smoke ? ' in the smoke' : ''}: no oxygen mask${smoke ? '' : ' in time'}. Nobody flies the aircraft. The exercise stops here. A real aircraft flies on until the fuel is gone, as Helios flight 522 did in 2005.` };
+      return;
+    }
 
     if (ac.onGround) {
       const onRw = onRunway(ac.x, ac.z), inArea = insideRunwayArea(ac.x, ac.z);
