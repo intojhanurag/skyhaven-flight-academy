@@ -192,7 +192,7 @@ function moment(kind, title, sub) { $('momentT').textContent = title; $('momentS
 function clearMoment() { $('moment').className = 'ui'; delete document.documentElement.dataset.fx; }
 const primer = {
   left: 0,   // seconds of flying time: the clock starts with the first frame of the flight and stops in a pause
-  show(secs, all) { const el = $('primer'); el.classList.toggle('all', !!all); el.classList.add('on'); this.left = secs; },
+  show(secs) { $('primer').classList.add('on'); this.left = secs; },
   tick(dt) { if (this.left > 0 && (this.left -= dt) <= 0) this.hide(); },
   hide() { this.left = 0; $('primer').classList.remove('on'); },
   get on() { return $('primer').classList.contains('on'); },
@@ -398,7 +398,7 @@ window.addEventListener('sky:menu', (e) => hero.request(e.detail || {}));
 let S = null;          // the running session
 let lastCfg = null;
 const VIEWS = ['cockpit', 'chase', 'tower', 'flyby', 'orbit', 'cabin'];
-const cam = { view: 'cockpit', yaw: 0, pitch: 0, dist: 1, fly: null, drag: false, lx: 0, ly: 0, fov: 60, t0: 0 };
+const cam = { view: 'cockpit', yaw: 0, pitch: 0, dist: 1, aside: 0, fly: null, drag: false, lx: 0, ly: 0, fov: 60, t0: 0 };
 const tmp = { p: [0, 0, 0], r: [0, 0, 0], u: [0, 0, 0], f: [0, 0, 0] };
 const vP = new THREE.Vector3(), vR = new THREE.Vector3(), vU = new THREE.Vector3(), vF = new THREE.Vector3(), vT = new THREE.Vector3(), vA = new THREE.Vector3();
 const m4 = new THREE.Matrix4(), qLook = new THREE.Quaternion(), eLook = new THREE.Euler(0, 0, 0, 'YXZ');
@@ -456,8 +456,8 @@ function begin(cfg) {
       else this.radio(text, kind);
     },
     radio(text, kind = 'atc') {
-      if (kind === 'atc' || kind === 'radio') { this.atc.tune(text); if (kind === 'atc') this.atc.last = { text, short: '', tag: this.atc.station.tag }; }
-      const who = { atc: this.atc.station.tag, radio: 'YOU', crew: 'CREW', gpws: 'GPWS' }[kind] || '';
+      if (kind === 'atc' || kind === 'radio') { this.atc.tune(text); if (kind === 'atc') this.atc.last = { text, short: '', tag: this.atc.station.name }; }
+      const who = { atc: this.atc.station.name, radio: 'You', crew: 'Crew', gpws: 'GPWS' }[kind] || '';
       const d = document.createElement('div'), b = document.createElement('b'), p = document.createElement('span');
       d.className = kind; b.textContent = who; p.textContent = text; d.append(b, p);
       const log = $('radioLog'); log.append(d); while (log.children.length > 4) log.firstChild.remove();
@@ -529,7 +529,7 @@ function begin(cfg) {
   $('switches').classList.remove('open'); $('checklist').classList.remove('open');
   $('inputs').dataset.type = ac.type;
   document.querySelectorAll('#apbar .spd, #apThr').forEach((e) => { e.style.display = ac.type === 'a320' ? '' : 'none'; });
-  $('hGearC').style.display = ac.spec.gear.retractable ? '' : 'none';
+  $('hGearC').style.display = ac.spec.gear.retractable || rt ? '' : 'none';   // route-hud: FIXED
   $('chat').classList.toggle('on', cfg.mode === 'multi');
   setView(cfg.mode === 'watch' ? 'chase' : 'cockpit');
   cam.yaw = 0; cam.pitch = 0; cam.fly = null;
@@ -550,7 +550,7 @@ function endSession(toMenu = true) {
   net.stop();
   audio.stopAll();
   fx.reset(); rescue.reset();
-  S = null;
+  S = null; duty.on = false; setBody('post', false); setBody('quiet', false);
   activate('VSKH', null, onSwap);   // route: every lesson expects Skyhaven
   shadow.visible = false;
   document.body.className = 'idle';
@@ -653,7 +653,9 @@ window.addEventListener('keydown', (e) => {
   // pause and debrief dialogs also keep the normal keyboard (Tab between the buttons, Enter or Space to press one)
   if (!s.paused && !s.ended && ['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Tab', 'Slash', 'Quote'].includes(code)) e.preventDefault();
   if (code === 'Digit6' && !e.repeat && !s.paused && !s.ended) setView('cabin');
-  if (cam.view === 'cabin' && cabin && !s.paused && !s.ended && code.startsWith('Arrow')) { if (/L|R/.test(code[5])) { if (!e.repeat) cam.place = cabin.step(code === 'ArrowLeft' ? -1 : 1); } else cabin.walk(code === 'ArrowUp' ? -0.25 : 0.25); return; }   // left, right: next place. Up, down: walk along the aisle
+  if (duty.on && !s.paused && !s.ended && panelKey(e)) return;
+  if (s.flight && !s.paused && !s.ended && routeKey(e, s)) return;   // route-hud: the card or the box that has the focus
+  if (cam.view === 'cabin' && !s.paused && !s.ended && code.startsWith('Arrow')) { if (/L|R/.test(code[5])) { if (!e.repeat) stepPlace(code === 'ArrowLeft' ? -1 : 1); } else cabin?.walk(code === 'ArrowUp' ? -0.25 : 0.25); return; }   // left, right: next place. Up, down: walk along the aisle
   if (K[code]) return; // auto-repeat
   K[code] = true;
   if (FLY_KEYS.has(code)) primer.hide();
@@ -661,6 +663,7 @@ window.addEventListener('keydown', (e) => {
   if (s.paused || s.ended) return;
   const ac = s.ac, c = ac.ctl, jet = ac.type === 'a320';
   if (CABIN_KEYS[code]) { if (!s.ai) CABIN_KEYS[code](s); return; }
+  if (cam.view === 'cabin' && !duty.on && ['KeyO', 'KeyC', 'KeyK'].includes(code)) return;   // the panels are hidden here: they wait as they are
   if (code.startsWith('Digit')) { const n = +code.slice(5); if (n >= 1 && n <= 5) setView(VIEWS[n - 1]); return; }
   switch (code) {
     case 'KeyV': setView(VIEWS[(VIEWS.indexOf(cam.view) + 1) % VIEWS.length]); break;
@@ -671,10 +674,11 @@ window.addEventListener('keydown', (e) => {
       break;
     case 'KeyK': toggleTranscript(); break;
     case 'KeyO': toggleSwitches(); break;
-    case 'KeyN': s.rangeNm = { 0.5: 1, 1: 2, 2: 5, 5: 10, 10: 20, 20: 40, 40: 0.5 }[s.rangeNm] || 2; break;
+    case 'KeyN': if (e.shiftKey && toggleLog(s)) break;   // route-hud: Shift N = navigation log of the Cessna
+      s.rangeNm = { 0.5: 1, 1: 2, 2: 5, 5: 10, 10: 20, 20: 40, 40: 0.5 }[s.rangeNm] || 2; break;
     case 'KeyY': mouseYoke = !mouseYoke; s.banner(mouseYoke ? 'MOUSE FLYING ON — move the mouse to fly' : 'MOUSE FLYING OFF', 'info', 2.5); break;
     case 'Comma': case 'Period': {
-      if (s.flight) { s.setRate(RATES[clamp(RATES.indexOf(s.rate) + (code === 'Period' ? 1 : -1), 0, 3)]); break; }   // route:
+      if (s.flight) { stepRate(s, RATES[clamp(RATES.indexOf(s.rate) + (code === 'Period' ? 1 : -1), 0, 3)]); break; }   // route-hud:
       if (s.mode === 'exam' || s.mode === 'multi') { s.banner('No time acceleration here', 'info', 2); break; }
       const i = clamp(RATES.indexOf(s.rate) + (code === 'Period' ? 1 : -1), 0, RATES.length - 1); s.rate = RATES[i]; break;
     }
@@ -684,7 +688,8 @@ window.addEventListener('keydown', (e) => {
   }
   if (s.ai) return; // the AI pilot has the controls
   switch (code) {
-    case 'KeyB': c.parkBrake = !c.parkBrake; audio.event('click'); break;
+    case 'KeyB': if (e.shiftKey && s.flight) { openBaro(s); break; }   // route-hud: Shift B = altimeter setting (barometer)
+      c.parkBrake = !c.parkBrake; audio.event('click'); break;
     case 'KeyG':
       if (!ac.spec.gear.retractable) { s.banner('This aircraft has fixed landing gear', 'info', 2); break; }
       if (ac.onGround) { s.banner('Gear lever is locked on the ground', 'info', 2); break; }
@@ -694,7 +699,7 @@ window.addEventListener('keydown', (e) => {
     case 'KeyX': if (jet) { c.speedbrake = c.speedbrake >= 1 ? 0 : c.speedbrake + 0.5; audio.event('click'); } break;
     case 'KeyZ': toggleAP(s); break;
     case 'KeyT': if (jet) { s.ap.athr = !s.ap.athr; if (s.ap.athr) s.ap.spdSel = Math.round(ac.ias / 5) * 5; audio.event('click'); } break;
-    case 'Enter': if (s.flight && routeEnter(s)) break; s.atc.request(); break;   // route: on blocks it opens the result
+    case 'Enter': if (s.flight && routeEnter(s)) break; if (!duty.on) s.atc.request(); break;   // route: on blocks it opens the result
     case 'KeyM': s.atc.mayday(); break;
     case 'KeyL': ac.sys.lights.landing = !ac.sys.lights.landing; audio.event('click'); break;
   }
@@ -732,7 +737,7 @@ function applyInput(s, h) {
   // a held rudder key moves the pedal slower at speed, so one tap is a small correction (a real pilot uses small pedal pressure)
   const yawIn = 1.3 / (1 + (ac.ias / (0.75 * ac.spec.speeds.vr)) ** 2);
   if (gp) { c.pitch = gp.pitch; c.roll = gp.roll; c.yaw = gp.yaw || ax(c.yaw, ky, yawIn, 3); }
-  else if (mouseYoke && !kp && !kr) {
+  else if (mouseYoke && !kp && !kr && cam.view !== 'cabin') {   // in the cabin the mouse is for the buttons
     const cv = (v) => { const a = clamp(Math.abs(v) / 0.6, 0, 1); return Math.sign(v) * (a < 0.04 ? 0 : Math.pow(a, 1.5)); };
     c.pitch = cv(mouseY); c.roll = cv(mouseX); c.yaw = ax(c.yaw, ky, yawIn, 3);
   } else {
@@ -777,7 +782,7 @@ function disengageAP(s, text) {
   s._apWarn = 1.6;
 }
 function takeControl(s) {
-  if (s.flight) { takeOver(s); s.banner('YOU HAVE CONTROL', 'info', 3); return setView('cockpit'); }   // route:
+  if (s.flight) { takeOver(s); s.banner('YOU HAVE CONTROL', 'info', 3); setView('cockpit'); return updateUI(s, true); }   // route: the strip comes back at once
   s.ai = null; s.ap.disengage(); s.ac.external = false; s.ac.autotrim = false;
   s.mode = 'free'; s.coach.name = 'INSTRUCTOR'; s.coach.step = ''; s.coach.title = ''; s.coach.hint = ''; s.hints = true;
   s.atc.clear.taxi = s.atc.clear.takeoff = s.atc.clear.land = s.atc.clear.enter = true;
@@ -785,11 +790,32 @@ function takeControl(s) {
 }
 
 // A click on a HUD button must not take the keyboard focus: Space and Enter belong to the aircraft.
-document.addEventListener('mousedown', (e) => { if (e.target.closest?.('.ui button')) e.preventDefault(); });
+document.addEventListener('mousedown', (e) => { if (e.target.closest?.('.ui button, button.ui')) e.preventDefault(); });
 $('viewBtn').onclick = () => { if (S && !S.paused && !S.ended) setView(VIEWS[(VIEWS.indexOf(cam.view) + 1) % VIEWS.length]); };
 $('pauseBtn').onclick = () => togglePause();
 $('coachMore').onclick = () => toggleTranscript();
-$('keysBtn').onclick = () => (primer.on ? primer.hide() : primer.show(20, true));
+// the captain's card and the passenger cabin: the same actions as the keys
+$('afGo').onclick = () => S && !S.paused && !S.ended && !S.ai && CABIN_KEYS.Digit9(S);
+$('afStay').onclick = () => S && !S.paused && !S.ended && !S.ai && CABIN_KEYS.Digit0(S);
+$('afSkip').onclick = () => S?.aftermath?.skip();
+$('toCockpit').onclick = () => S && !S.paused && !S.ended && setView('cockpit');
+$('placePrev').onclick = () => stepPlace(-1); $('placeNext').onclick = () => stepPlace(1);
+function stepPlace(n) { if (S && !S.paused && !S.ended && cabin?.step) cabin.setView(camera, cam.place = cabin.step(n), cam.yaw, cam.pitch); }   // at once: two presses in one slow frame are two steps
+new ResizeObserver(() => document.documentElement.style.setProperty('--mid', $('mid').getBoundingClientRect().bottom + 'px')).observe($('mid'));   // messages stay under the stack
+
+// route-hud: the controls of a route flight. The same actions as the keys
+const onRoute = (fn) => (e) => { const s = S; if (s?.flight && !s.paused && !s.ended) { fn(s, e); updateUI(s, true); } };
+$('rtRate').onclick = onRoute((s) => { const L = s.lane; L.time = !L.time; L.timeT = performance.now(); if (L.time) closeBaro(s); });
+for (const b of $('rtTime').querySelectorAll('button')) b.onclick = onRoute((s) => stepRate(s, +b.dataset.rate));
+$('rtQnh').onclick = onRoute(openBaro);
+for (const b of $('rtBaro').querySelectorAll('[data-baro]')) b.onclick = onRoute((s) => turnBaro(s, +b.dataset.baro));
+$('rtStd').onclick = onRoute((s) => { s.setStd(!s.std); s.lane.baroT = performance.now(); });
+$('rtLog').onclick = $('nlClose').onclick = onRoute(toggleLog);
+$('rtTab').onclick = onRoute((s) => s.ai && takeControl(s));
+$('dvGo').onclick = onRoute((s) => s.lane.choice && s.divert()); $('dvStay').onclick = onRoute((s) => s.lane.choice && s.stay());
+$('gtGo').onclick = onRoute((s) => s.toResult());
+$('gtTask').onclick = onRoute((s) => { const k = $('gtTask').dataset.key; if (k === 'B') { s.ac.ctl.parkBrake = true; audio.event('click'); } else if (k === 'O') toggleSwitches(true); else if (k === 'C') { s.cl.open = true; syncChecklist(s); } });
+$('apNav').onclick = onRoute((s) => { if (!s.ai) { s.setNav(); audio.event('click'); } });
 
 // autopilot bar
 $('apOn').onclick = () => S && !S.ai && toggleAP(S);
@@ -811,7 +837,8 @@ $('apbar').addEventListener('click', (e) => {
 function toggleSwitches(force) {
   const el = $('switches'); el.classList.toggle('open', force); releaseStarter();
   if (S) S.ui.switchesOpen = el.classList.contains('open');
-  if (el.classList.contains('open')) { primer.hide(); el.querySelector('.swgrid.sel .sw.hi')?.scrollIntoView({ block: 'nearest' }); }
+  if (el.classList.contains('open')) { primer.hide(); if (duty.on) dutyPanel(); el.querySelector('.swgrid.sel .sw.hi')?.scrollIntoView({ block: 'nearest' }); }
+  else if (el.contains(document.activeElement)) document.activeElement.blur();
 }
 $('swClose').onclick = () => toggleSwitches(false);
 /** The starter switch is a spring: it goes back when the finger leaves the button, and also on a pause or a lost window. */
@@ -857,8 +884,8 @@ function phaseIdx(s, next) {
   const app = s.atc.clear.land || ['final', 'pattern'].includes(s.atc.state);
   return jet ? (app ? 4 : 3) : app || next ? 3 : 2;                         // a320: AFTER TAKE-OFF, LANDING. c172: BEFORE LANDING
 }
-/** Shows or hides the checklist. During a failure the emergency procedure takes its place. */
-function syncChecklist(s) { $('checklist').classList.toggle('open', s.cl.open && !s.urgent); }
+/** Shows or hides the checklist. During a failure the emergency procedure takes its place, on a route also the decision to divert. */
+function syncChecklist(s) { $('checklist').classList.toggle('open', s.cl.open && !s.urgent && !s.lane?.choice); }
 let transcript = false;   // the words of the voice, shown on request (K)
 function toggleTranscript() { transcript = !transcript; if (transcript) primer.hide(); if (S) updateUI(S, true); }
 function renderChecklist(s) {
@@ -871,7 +898,7 @@ function renderChecklist(s) {
 }
 $('clPrev').onclick = () => { if (S) { S.cl.idx = Math.max(0, S.cl.idx - 1); S.cl.auto = false; renderChecklist(S); } };
 $('clNext').onclick = () => { if (S) { S.cl.idx = Math.min(S.cl.lists.length - 1, S.cl.idx + 1); S.cl.auto = false; renderChecklist(S); } };
-$('coachBtn').onclick = () => S && (S.aftermath ? S.aftermath.skip() : S.ai && takeControl(S));
+$('coachBtn').onclick = () => S?.ai && (S.aftermath ? S.aftermath.skip() : takeControl(S));
 
 // ---------------------------------------------------------------------------- simulation step
 function simulate(s, dtReal) {
@@ -926,18 +953,18 @@ function aftermath(s, h) {
   }
   let a = s.aftermath;
   // an emergency lesson without an accident ends by its own rule
-  if (!a && ((ac.crashed && w) || (w?.stoppedAt != null && s.mode !== 'emergency') || cab.evac.ordered)) {
+  if (!a && ((ac.crashed && w) || ((w?.stoppedAt != null || s.out.state.evac.seconds > 0) && s.mode !== 'emergency') || cab.evac.ordered)) {   // evac.seconds: the crew started it
     a = s.aftermath = { t: 0, stopT: 0, arrivalT: 150, done: false, skip() { this.done = true; } };
     s.ap.disengage?.(); s.rate = 1;
   }
   if (!a) return false;
   a.t += h; a.arrivalT = s.out.arrivalT; s.atc.update(h);
   if (ac.crashed && s._bannerT > 0) { s._bannerT -= h; if (s._bannerT <= 0) $('banner').className = ''; }
-  if (a.t > 5 && !a.calm) { a.calm = true; clearMoment(); }
+  if ((a.t > 5 || a.stopT > 1.5) && !a.calm) { a.calm = true; clearMoment(); }   // the card comes now
   if (cab.stopped) a.stopT += h;
   if (a.stopT > 2 && !a.crew && ac.type === 'a320') {   // the crew looks out of the windows: an outside fire is not on the warning display
     a.crew = true; const f = ac.wreck?.fire?.where;
-    if (!cab.evac.ordered) s.crew(ac.ditched ? 'Captain, water comes in at the rear.' : f ? `Captain, fire ${f === 'both' || f === 'all' ? 'on both sides' : f === 'nose' ? 'at the nose' : `on the ${f} side`}!` : cab.fire ? 'Captain, the engine burns!' : cab.smoke > 0.12 ? 'Captain, there is smoke in the cabin.' : 'Captain, no fire and no smoke in the cabin.');
+    if (!cab.evac.ordered) s.crew(ac.ditched ? 'Captain, water comes in at the rear.' : ac.wreck?.fire?.kind === 'brake' ? `Captain, smoke from the ${f === 'left' || f === 'right' ? f + ' ' : ''}wheels.` : f ? `Captain, fire ${f === 'both' || f === 'all' ? 'on both sides' : f === 'nose' ? 'at the nose' : `on the ${f} side`}!` : cab.fire ? 'Captain, the engine burns!' : cab.smoke > 0.12 ? 'Captain, there is smoke in the cabin.' : 'Captain, no fire and no smoke in the cabin.');
   }
   if (a.stopT > 4 && !a.tower) { a.tower = true; s.atc.queue.push({ t: 0, text: stopCall(s), short: 'Fire service on its way' }); }
   if (a.stopT > a.arrivalT && !a.arrived) { a.arrived = true; s.atc.queue.push({ t: 0, text: `${s.atc.cs}, ${towerName()}, the fire service is at your aircraft.`, short: 'Fire service at the aircraft' }); }
@@ -1122,6 +1149,8 @@ function togglePause() {
     else if (act === 'end') { s.paused = false; finish(s, { ok: true }); }
     else { endSession(); closeModal(); showMenu('home'); }
   });
+  const now = [s.rate > 1 && `Time ×${s.rate}`, mouseYoke && 'Mouse flying', net.on && net.status].filter(Boolean).join(' · ');   // the cabin strip has not always room for these
+  if (now) { const p = document.createElement('p'); p.className = 'pstate'; p.textContent = now; $('modalBox').querySelector('.stack')?.after(p); }
 }
 
 // ---------------------------------------------------------------------------- views
@@ -1129,7 +1158,7 @@ function setView(v) {
   if (v === 'cabin' && S?.ac.type !== 'a320') v = 'cockpit';   // the Cessna has one room only
   if (S && v !== cam.view) fadeFrom(0.6, 220);
   cam.view = v; cam.yaw = 0; cam.pitch = v === 'cockpit' || v === 'cabin' ? 0 : 0.17; cam.dist = 1; cam.fly = null;
-  document.body.className = v === 'cockpit' ? 'cockpit' : 'external';
+  document.body.className = v === 'cockpit' || v === 'cabin' ? v : 'external';
   if (S) S.model.userData.setCockpitView?.(v === 'cockpit');
   panel.resize?.();
 }
@@ -1200,6 +1229,10 @@ function updateCamera(s, dt) {
     fov = clamp(Math.atan(size * 1.6 / camera.position.distanceTo(vP)) * 2 * 180 / Math.PI, 6, 50);
   }
   if (Math.abs(camera.fov - fov) > 0.01) { camera.fov = fov; camera.updateProjectionMatrix(); }
+  // the captain's card covers the right side: the picture moves to the left, so that the aircraft stays in sight
+  const aside = duty.on && document.body.className === 'external' ? 0.14 : 0;
+  cam.aside += (aside - cam.aside) * (calm ? 1 : 1 - Math.exp(-dt * 5));
+  if (cam.aside > 0.001 && document.body.className === 'external') camera.setViewOffset(window.innerWidth, window.innerHeight, cam.aside * window.innerWidth, 0, window.innerWidth, window.innerHeight);
 }
 
 function flash(a) { const f = $('flash'); f.style.transition = 'none'; f.style.opacity = a; requestAnimationFrame(() => { f.style.transition = 'opacity .7s'; f.style.opacity = 0; }); }
@@ -1285,6 +1318,8 @@ const uiC = {};   // what the DOM shows now: write only on a change (a write res
 const setText = (id, t) => { if (uiC[id] !== t) { uiC[id] = t; $(id).textContent = t; } };
 const setHTML = (id, h) => { if (uiC[id] !== h) { uiC[id] = h; $(id).innerHTML = h; } };
 const setClass = (id, c) => { if (uiC['.' + id] !== c) { uiC['.' + id] = c; $(id).className = c; } };
+const setHidden = (id, v) => { if (uiC['?' + id] !== v) { uiC['?' + id] = v; $(id).hidden = v; } };
+function setBody(k, v) { if (uiC['@' + k] !== v) { uiC['@' + k] = v; document.body.toggleAttribute('data-' + k, v); } }
 const LAMP = { ON: 'on', RUN: 'on', AVAIL: 'on', START: 'trans', LO: 'sel', MED: 'sel', MAX: 'sel' };
 const VIEW_NAME = { cockpit: 'Cockpit', chase: 'Chase', tower: 'Tower', flyby: 'Fly-by', orbit: 'Orbit' };
 const esc = (t) => t.replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
@@ -1296,6 +1331,207 @@ function headline(text) {
   while ((m = /^(.+?[.!?]+)\s+(.*)$/s.exec(rest)) && /^(good|see|well done|yes|ok(ay)?)\W*$/i.test(m[1])) rest = m[2];
   const h = (m ? m[1] : rest).replace(/[.!]+$/, '');
   return h.length <= 44 ? [h, m ? m[2] : ''] : ['', text];
+}
+// ---- the captain's duties: cabin strip, and the card after the stop
+const PLACE = { window: 'Window seat', aisle: 'Aisle', galley: 'Galley', lav: 'Lavatory', door: 'Door' };
+const CALL = { 'Request landing clearance': 'Request landing', 'Call the tower: inbound for landing': 'Inbound for landing', 'Report "ready for departure"': 'Ready for departure', 'Report "runway vacated"': 'Runway vacated', 'Report "going around"': 'Going around', 'Report "TCAS RA"': 'TCAS RA', 'Report "clear of conflict"': 'Clear of conflict' };   // short words for the compact radio
+const duty = { on: false, need: [] };   // on: the card is open. need: the switches that the step still needs
+/** People who are outside now. Never more than the people who can leave. */
+const outside = (s) => Math.min(Math.max(s.cabinStatus?.out || 0, s.out.people.reduce((n, p) => n + (p.out ? 1 : 0), 0)), s.out.state.alive ?? s.out.souls.total);
+const leaving = (s) => s.cabin.evac.ordered || s.out.state.evac.seconds > 0;
+/** What the cabin does now, the most important thing first: [words, colour]. */
+function cabinWords(s, call) {
+  const ac = s.ac, cab = s.cabin, p = s.people || {}, jet = ac.type === 'a320', n = s.out.souls.total;
+  if (leaving(s)) return [`Evacuating ${outside(s)} / ${n}`, ''];
+  if (p.brace) return ['Brace', 'amber'];
+  if (!jet) return [`${n} on board`, ''];
+  if (p.masks) return ['Masks down', 'amber'];
+  if (cab.smoke > 0.02) return ['Smoke in cabin', 'amber'];
+  if (cab.work) return [{ help: 'Crew in cockpit', ask: 'Checking for injuries', seated: 'Crew sitting down' }[cab.work.kind] || 'Preparing', ''];
+  if (cab.secure) return ['Cabin secure', 'good'];
+  if (cab.medical) return ['Medical case', ''];   // the green word stays more important: the landing needs it
+  if (!ac.onGround) return [!call && cab.seatBelt && cabin?.life?.crew.every((c) => c.pilot || c.sits) ? 'Cabin crew seated' : 'Service', ''];
+  return [p.phase === 'gate' ? 'At the gate' : p.phase === 'boarding' && (!p.pax || cabin?.status.standing) ? 'Boarding' : 'Boarded', ''];
+}
+/** The steps after the stop that apply here. ok: the aircraft confirms it. A brake fire: no parking brake on hot brakes, and the engines do not burn. */
+function dutySteps(s) {
+  const ac = s.ac, y = ac.sys, id = (n) => s.sw.find((w) => w.id === n), step = (head, what, ids, on) => { const need = ids.filter((n) => id(n).get() !== on); return { head, key: 'O', what, ids, need, ok: !need.length }; };
+  const w = ac.wreck?.fire, L = ac.ditched || w?.kind === 'brake' ? [] : [{ head: 'Set the parking brake', key: 'B', what: 'Parking brake', ids: [], need: [], ok: ac.ctl.parkBrake }];
+  if (ac.type !== 'a320') return [...L, step('Cut the mixture', 'Overhead · Engine', ['mixture'], false)];
+  if (ac.engines.some((e) => e.fire) || (w && w.kind !== 'brake')) s._fireDuty = true;   // it stays a duty when the flames are out
+  L.push(step('Switch off both engine masters', 'Overhead · Engines', ['eng1', 'eng2'], false));
+  if (s._fireDuty) L.push(step('Press both FIRE push-buttons', 'Overhead · Engines', ['fire1', 'fire2'], true));
+  return L;
+}
+/** What the crew (Cessna: the pilot) sees now: [words, colour]. */
+function crewSees(s) {
+  const ac = s.ac, jet = ac.type === 'a320', f = ac.wreck?.fire, hot = f?.kind === 'brake', w = hot ? '' : f?.where, smoke = s.cabin.smoke || 0, [l, r] = ac.engines.map((e) => e.fire), who = jet ? 'Crew · ' : '';
+  if (leaving(s) && ac.anyEngine) return ['Engine still running.', ''];
+  if (ac.ditched) return [who + 'Water comes in at the rear.', ''];
+  if (jet && s.aftermath && !s.aftermath.crew && !leaving(s)) return [who + 'Checking the cabin.', 'quiet'];
+  if (f && !fx.state.burning && rescue.status.foam > 0.2 && smoke <= 0.12) return [who + 'The fire is out.', 'quiet'];
+  if (w || l || r) return [who + 'Fire ' + (w === 'nose' || !jet && !w ? 'at the nose.' : w === 'left' || w === 'right' ? `on the ${w} side.` : w || (l && r) ? 'on both sides.' : `on the ${l ? 'left' : 'right'} side.`), ''];
+  if (smoke > 0.02) return [who + (smoke > 0.12 ? 'Smoke in the cabin.' : 'A little smoke in the cabin.'), smoke > 0.12 ? '' : 'amber'];
+  if (hot) return [who + `Smoke from the ${f.where === 'left' || f.where === 'right' ? f.where + ' ' : ''}wheels.`, 'amber'];   // not a reason to evacuate by itself: the fire service first
+  return [who + (jet ? 'No fire or smoke in the cabin.' : 'No fire or smoke.'), 'quiet'];
+}
+/** Opens the tab with the controls of the step, and puts the focus on the first one. */
+function dutyPanel() {
+  const el = duty.need.length ? S.sw.find((w) => w.id === duty.need[0]) : null; if (el) swTab(el.tab);
+  (el?.el || $('swTabs').querySelector('.sel'))?.focus({ preventScroll: true });
+}
+/** After the stop Tab is "skip": the arrows and Enter work the open overhead panel. Returns true when the key was for the panel. */
+function panelKey(e) {
+  const box = $('switches'), at = document.activeElement; if (!box.classList.contains('open') || !box.contains(at)) return false;
+  if (e.code === 'Enter') { e.preventDefault(); if (!e.repeat) at.click(); return true; }
+  if (!e.code.startsWith('Arrow')) return false;
+  const all = [...box.querySelectorAll('button')].filter((b) => b.offsetParent); all[clamp(all.indexOf(at) + (/Left|Up/.test(e.code) ? -1 : 1), 0, all.length - 1)]?.focus();
+  return true;
+}
+function updateDuty(s) {
+  const ac = s.ac, cab = s.cabin, a = s.aftermath, lost = ac.crashed && !ac.wreck?.survivable;
+  if (!s.ended) {   // the report hides everything: no change then
+    // no aftermath: a normal stop after an engine fire. A trained emergency keeps its procedure card and gets the call in the cabin strip
+    const said = cab.pa.at(-1), asked = a ? a.calm || !s._moment : s.mode !== 'emergency' && !s.endRes && (cab.decision || (cab.remainSeated && s.t - said?.t < 5));
+    duty.on = !s.ai && !lost && !!asked && (a ? a.stopT > 0 && ac.gs < 2 : cab.stopped);
+    setBody('quiet', lost); setBody('post', duty.on);
+  }
+  if (duty.on && !s._duty) primer.hide();
+  const gone = leaving(s), all = duty.on ? dutySteps(s) : [], no = gone ? all.findIndex((t) => t.need.length && ac.anyEngine) : all.findIndex((t) => !t.ok), step = all[no], ids = step?.ids || [];
+  const k = duty.on ? (step?.head || '-') + step?.need : '';
+  if (s._duty !== k && (duty.on || s._duty)) {   // the panel shows the controls of this step
+    const was = s._duty; s._duty = k; duty.need = step?.need || [];
+    for (const w of s.sw) w.el.classList.toggle('step', ids.includes(w.id));
+    for (const g of $('swBody').children) g.classList.toggle('step', !!g.querySelector('.sw.step'));
+    const inside = $('switches').contains(document.activeElement); highlightSwitches(duty.on ? duty.need : s.mode === 'lesson' ? s.item.steps[s.stepIdx]?.hi : null);
+    if (duty.on && s.ui.switchesOpen && (inside || !was)) dutyPanel();
+  }
+  if (!duty.on) return;
+  const sure = !gone && !cab.danger && s.t - cab._sure <= 5, [sees, look] = crewSees(s), eta = a ? Math.ceil(a.arrivalT - a.stopT) : 0, n = outside(s), total = s.out.souls.total, seated = cab.remainSeated;
+  setHidden('afFire', !a); setText('afEta', eta > 0 ? `ETA  ${String(Math.floor(eta / 60)).padStart(2, '0')}:${String(eta % 60).padStart(2, '0')}` : 'On scene');
+  setText('afCrew', sees); setClass('afCrew', look);
+  setText('afHead', gone ? (s.out.state.evac.done ? 'Evacuation complete' : 'Evacuating') : sure ? 'Confirm evacuation' : seated ? 'Remain seated' : step ? step.head : 'Give the cabin an order');
+  const say = sure ? 'Press 9 again within five seconds.' : seated && !gone ? (ac.type === 'a320' ? 'The cabin crew received your order.' : 'The people on board stay in their seats.') : '';
+  setHidden('afText', !say); setText('afText', say);
+  const task = !!step && !sure; setHidden('afTask', !task); setHidden('afProg', !task || gone);
+  if (task) { setText('afKey', step.key); setText('afWhat', step.what); setText('afNo', `${String(no + 1).padStart(2, '0')} / ${String(all.length).padStart(2, '0')}`); setHTML('afProg', all.map((t, i) => `<i class="${t.ok ? 'done' : i === no ? 'now' : ''}"></i>`).join('')); }
+  // the two orders have the same weight. A new danger after "remain seated" brings the other order back
+  setHidden('afChoice', gone || !(sure || (seated ? cab.danger : !step))); setHidden('afStay', seated); setText('afGoT', sure ? 'Confirm' : 'Evacuate');
+  setText('afOut', String(n)); setText('afAll', '/ ' + total); setHidden('afBar', !gone);
+  if (gone && uiC.afK !== n) { uiC.afK = n; $('afBar').style.setProperty('--k', (n / total).toFixed(3)); }
+  setHidden('afSkip', !a);
+}
+// ---- route-hud: the screens of a flight from airport to airport. Data: s.route and s.watch (route-session.js). s.lane = what the player opened: { time, baro, log, choice, ... }
+const mmss = (sec) => (sec == null ? '--:--' : [sec / 60, sec % 60].map((v) => String(Math.floor(v)).padStart(2, '0')).join(':'));
+const kg = (v) => num(Math.round(v)) + ' kg';
+/** A new speed of time from a key or a button. The row under the strip says why it cannot go faster; without the strip the banner says it. */
+function stepRate(s, rate) { const L = s.lane; L.time = true; L.timeT = performance.now(); closeBaro(s); s.setRate($('route').offsetParent ? Math.min(rate, s.accel.max) : rate); }
+/** The altimeter box: left and right 1 hPa, up STD, down the last QNH, Enter keeps, Escape brings the old setting back. The arrows fly the aircraft again after 6 quiet seconds. */
+function openBaro(s) {
+  const L = s.lane; if (L.baro) return closeBaro(s); if (!L.strip) return s.banner('Close the checklist first', 'info', 2);
+  L.baro = { std: s.std, hPa: s.ac.baro }; L.baroT = performance.now(); L.time = false; K.ArrowLeft = K.ArrowRight = K.ArrowUp = K.ArrowDown = false;
+  updateUI(s, true); $('rtSet').focus({ preventScroll: true });
+}
+function closeBaro(s, undo) { const L = s.lane; if (!L.baro) return; if (undo) { if (L.baro.std) s.setStd(); else s.setBaro(L.baro.hPa); } L.baro = null; $('rtSet').blur(); }
+function turnBaro(s, k) { if (s.std) s.setStd(false); else s.setBaro(s.ac.baro + k); s.lane.baroT = performance.now(); }
+/** Shift N. False: this flight has no log. */
+function toggleLog(s) { if (!s.flight?.route.vfr || s.ai) return false; const L = s.lane, open = !!$('navlog').offsetParent; if (s.cl.open) { s.cl.open = false; syncChecklist(s); } L.log = !open; L.leg = null; if (open && $('navlog').contains(document.activeElement)) document.activeElement.blur(); updateUI(s, true); return true; }
+/** Keys for the part that is open. True: the aircraft does not get this key. */
+function routeKey(e, s) {
+  const L = s.lane, c = e.code, at = document.activeElement; if (!L) return false;
+  if (L.baro && at === $('rtSet') && /^(Arrow|Enter)/.test(c)) { if (c === 'Enter') closeBaro(s); else if (/Left|Right/.test(c)) turnBaro(s, c === 'ArrowLeft' ? -1 : 1); else { s.setStd(c === 'ArrowUp'); L.baroT = performance.now(); } updateUI(s, true); return true; }
+  if (c === 'Escape' && !e.repeat) { if (L.baro) { closeBaro(s, true); updateUI(s, true); return true; } if ($('navlog').offsetParent) return toggleLog(s); }
+  if (/^Arrow(Up|Down)/.test(c) && $('navlog').contains(at)) { $('nlLegs').scrollBy({ top: c === 'ArrowUp' ? -60 : 60 }); return true; }
+  if (L.choice && c === 'Tab') { const b = [$('dvGo'), $('dvStay')], i = b.indexOf(at) + (e.shiftKey ? (at === b[0] ? -1 : at === b[1] ? -1 : 2) : 1); if (b[i]) b[i].focus(); else at.blur(); return true; }   // Divert, Stay, then the aircraft again
+  if (c === 'Enter' && $('divert').contains(at)) { if (!e.repeat) at.click(); return true; }
+  return false;
+}
+/** The navigation log: heading and time of each leg, worked out one time for each plan, as a pilot does on the ground: planned speed, height and forecast wind. */
+const CLIMB_FPM = 640;   // Cessna, mean of the climb to 3,500 ft (dev/check/route-hud.mjs compares the times with a flight)
+function navLog(s) {
+  const F = s.flight, R = F.route, P = F.plan, wx = s.wx, sp = s.ac.spec.speeds, name = (id) => (SITES[id].def?.runway.ends['09'].name || '09'), rwy = name(F.dest), A = wx.dep, B = wx.arr;
+  const WORDS = { CLIMB: `Runway ${name(R.from)} departure`, XWIND: 'Cross the runway', DWIND: 'Runway on your left', BASE: 'Turn towards final', FINAL: `Align with runway ${rwy}` };
+  let kt = R.cruiseKt, up = Math.max(0, R.cruiseFt - s.ac.altFt) / CLIMB_FPM / 60;   // up: hours of climb still to fly
+  return { plan: P, rwy, legs: P.legs.map((l) => {
+    kt = l.from.kt || kt; const a = l.from, b = l.to, X = (a.X + b.X) / 2, Z = (a.Z + b.Z) / 2, ft = F.path.alt((l.after + l.m / 2) / NM), k = wx.share(X, Z);
+    const v = (b.rwy ? sp.final : b.id === 'FINAL' ? 72 : kt) * (1 + 0.02 * ft / 1000);   // true airspeed: 2 % more for each 1,000 ft
+    const w = (A.windKt + (B.windKt - A.windKt) * k) * (1 + clamp((ft * FT - 300) / 6000, 0, 1)), dir = wrap360(A.windDir + wrap180(B.windDir - A.windDir) * k), rel = (dir - l.crs) * DEG;
+    const wca = Math.asin(clamp(w * Math.sin(rel) / v, -0.9, 0.9)), gs = Math.max(20, v * Math.cos(wca) - w * Math.cos(rel)), slow = Math.max(20, gs - Math.max(0, v - sp.vy * 1.04)), nm = l.m / NM;
+    const h = Math.min(up, nm / slow); up -= h;
+    return { id: b.id, hdg: l.crs + wca / DEG, sec: (h + (nm - h * slow) / gs) * 3600, wind: [dir, w], kt, text: b.mark ? b.mark.replace(/^The (\w)(\w*)( of \w+,)?/, (_, c, d) => c.toUpperCase() + d) : b.id === 'JOIN' ? `Join crosswind at ${num(b.alt.at)} ft` : b.rwy ? `Runway ${rwy}` : WORDS[b.id] || '' };
+  }) };
+}
+/** The parts of a route flight on the screen. In all the other sessions they are hidden and the instructor card is there. */
+function updateRoute(s, hint, now, force) {
+  const F = s.flight, r = s.route, ac = s.ac, jet = ac.type === 'a320'; setBody('route', !!F);
+  const L = F ? s.lane ??= { at: 0, rate: s.rate } : {}, fly = !!F && !duty.on && !s.aftermath && !ac.crashed, mine = fly && !s.ai && !s.endRes;
+  const st = AIRPORT.stands[jet ? 'R1' : 'G1'], home = jet ? Math.hypot(ac.x - st.x, ac.z - st.z) < 25 : ac.surface === 'apron';   // the same rule as parked() in route-session.js
+  const choice = mine && !!r.divert && !r.divert.stay, gate = mine && !!(r.onBlocks || (r.shutdown && home));
+  if (F && L.choice !== choice) { L.choice = choice; syncChecklist(s); if (!choice && $('divert').contains(document.activeElement)) document.activeElement.blur(); }
+  if (F?.route.vfr && L.plan?.plan !== F.plan) { L.plan = navLog(s); L.leg = null; }
+  const list = $('checklist').classList.contains('open'), free = fly && !list && !choice && !gate, log = free && !!L.log && !s.ai; L.strip = free && !log;
+  setHidden('coach', fly && (!list || !!r.radio.ask || gate && !r.onBlocks)); setHidden('route', !L.strip); setHidden('navlog', !log); setHidden('divert', !choice); setHidden('gate', !gate || list); setBody('gate', gate && !list); setBody('choice', choice);
+  // the centre: a warning, then the descent
+  const td = mine && !choice && !gate && !!r.descent && !/warn|caution/.test($('banner').className); setHidden('td', !td);
+  if (td) {
+    const d = r.descent, ft = d.ft && num(Math.round(d.ft)); setText('tdHead', d.state === 'now' ? 'Descend now' : d.state === 'await' ? 'Await clearance' : `${d.nm.toFixed(1)} NM ahead`);
+    setText('tdText', d.state === 'now' ? (r.vfr ? `Descend slowly to ${ft} ft.` : `Set ${ft} ft on the autopilot.`) : d.state === 'ready' ? (r.vfr ? `Then descend slowly to ${ft} ft.` : `You are cleared to ${ft} ft. Wait for the point.`)
+      : r.radio.state === 'wait' ? `Wait for ${d.station}.` : d.state === 'await' ? `Stay at ${num(r.planFt)} ft. Request descent from ${d.station}.` : `Request descent from ${d.station}.`);
+  }
+  if (!F) return setHidden('radio', false);
+  const call = r.flightNo || 'Kilo Alpha', sep = '\u2003/\u2003';
+  if (L.rate !== s.rate) { if (s.rate > 1) L.time = true; L.rate = s.rate; L.timeT = now; }
+  if (L.time && s.rate === 1 && now - L.timeT > 3000 && !$('rtTime').matches(':hover')) L.time = false;
+  if (L.baro && (now - L.baroT > 6000 || !L.strip)) closeBaro(s);
+  if (L.strip) {
+    const w = s.ai && s.watch; setText('rtName', s.ai ? `Watch a pilot\u2002/\u2002${call}` : call + sep + r.toId); setHidden('rtDaily', !r.daily || !!s.ai); setText('rtRate', `${s.rate}× time`); setClass('rtRate', s.rate > 1 ? 'fast' : '');
+    setHidden('rtSay', !w); if (w) { setText('rtHead', w.title); setText('rtLine', w.line); }
+    if (force || now - L.at > 240 || L.next !== r.next || L.tod !== r.tod) {   // figures: four times a second, a new state at once
+      L.at = now; L.next = r.next; L.tod = r.tod; setText('rtNext', r.next); setText('rtNm', r.distNm.toFixed(1)); setText('rtEte', mmss(r.eteNext)); setText('rtTod', r.tod === 'ahead' ? r.todNm.toFixed(1) : r.tod.toUpperCase());
+    }
+    setText('rtFtL', r.vfr ? 'Plan ft' : 'Cleared ft'); setText('rtFt', r.vfr ? num(r.planFt) : r.clearedFt == null ? '—' : num(r.clearedFt)); setClass('rtFt', r.vfr ? '' : 'set'); setText('rtRep', String(r.qnhReport));
+    setHidden('rtTime', !L.time); $('rtRate').setAttribute('aria-expanded', !!L.time); setHidden('rtBaro', !L.baro); $('rtQnh').setAttribute('aria-expanded', !!L.baro);
+    if (L.time) {
+      for (const b of $('rtTime').querySelectorAll('button')) { const v = +b.dataset.rate, k = v === s.rate ? 'sel' : ''; if (b.className !== k) b.className = k; if (b.disabled !== v > s.accel.max) b.disabled = v > s.accel.max; }
+      const why = s.accel.why || (s.rate > 1 ? 'Clock and fuel use run faster.' : ''); setText('rtWhy', why);
+    }
+    if (L.baro) { setText('rtSet', s.std ? 'STD' : String(ac.baro)); $('rtSet').setAttribute('aria-valuenow', ac.baro); $('rtSet').setAttribute('aria-valuetext', s.std ? 'Standard' : `${ac.baro} hectopascal`); setClass('rtStd', s.std ? 'sel' : ''); }
+    // one line of help: the reason that stays after "stay on route", else the hint of the instructor (H). Never next to a decision or a call that says the same
+    const stay = !s.ai && r.divert?.stay, open = L.time || L.baro, tip = s.ai ? (transcript ? esc(s.coach.text) : '') : open || r.radio.ask || r.descent || !s.hints ? '' : /altimeter/.test(hint) ? `${hint} <kbd>Shift B</kbd>` : hint;
+    const note = stay && !open ? `${esc(r.divert.why)} <kbd>F7</kbd> divert.` : tip; setHidden('rtNote', !note); setHTML('rtNote', note); setClass('rtNote', stay && !open ? 'amber' : '');
+    setHidden('rtLog', !r.vfr || !!s.ai || !!open); setHidden('rtTab', !s.ai);
+  }
+  if (!log) L.leg = null;   // a hidden list loses its place
+  else {
+    const P = L.plan, i = F.plan.i - 1; setText('nlName', `${F.route.from}\u2002/\u2002${F.dest}`);
+    if (L.leg !== i) {   // the leg before, this one and the next one are in sight
+      L.leg = i; setHTML('nlLegs', P.legs.map((l, k) => `<li class="${k === i ? 'now' : k < i ? 'past' : ''}"><div class="leg"><b>${esc(l.id)}</b><span>${pad3(l.hdg)}°</span><span>${mmss(l.sec)}</span></div><small>${esc(l.text)}</small></li>`).join(''));
+      const box = $('nlLegs'); box.scrollTop = box.children[Math.max(0, i - 1)].offsetTop - box.children[0].offsetTop;
+      const [d, kt] = P.legs[i].wind; setText('nlNote', `${kt < 0.5 ? 'Still air' : `Wind ${pad3(d)}° ${Math.round(kt)} kt`} · ${P.legs[i].kt} kt${sep}Left circuit ${P.rwy}`);
+    }
+  }
+  if (choice) {
+    const d = r.divert, brakes = /brake/.test(d.reason); setText('dvTag', call + sep + (brakes ? 'Brakes' : 'Weather')); setText('dvHead', brakes ? 'Weak brakes' : 'Below minimum'); setText('dvWhy', d.why);
+    setText('dvAlt', 'Alternate' + sep + d.altId); setText('dvTo', d.alt); setText('dvNm', d.distNm.toFixed(1) + ' NM'); setText('dvLand', kg(d.landFuelKg)); setClass('dvLand', d.landFuelKg < d.reserveKg ? 'low' : ''); setText('dvRes', kg(d.reserveKg));
+  }
+  const step = gate && !r.onBlocks ? r.shutdown.step : '';
+  if (L.step !== step) { if (L.step || step) highlightSwitches(step === 'engines' ? (jet ? ['eng1', 'eng2'] : ['mixture']) : null); L.step = step; if (step && !jet) { s.cl.idx = phaseIdx(s); renderChecklist(s); } }   // the overhead panel opens at these switches
+  if (gate) {
+    const b = r.onBlocks, brake = step === 'brake', key = b ? '' : brake ? 'B' : jet ? 'O' : 'C', busy = !!r.radio.ask || r.radio.state === 'wait';
+    setText('gtTag', r.to + sep + (!home ? ac.surface : jet ? 'Stand R1' : 'Parking')); setText('gtHead', b ? 'On blocks' : 'Shut down');
+    setText('gtText', b ? b.time + sep + (b.lateMin ? `${b.lateMin} min late` : 'On time') : brake ? `Parking brake first, then the engine${jet ? 's' : ''}.` : jet ? 'Parking brake set. Switch off both engine masters.' : 'Parking brake set. Use the shutdown checklist.');
+    setHidden('gtTask', !!b); if (!b) { $('gtTask').dataset.key = key; setHTML('gtTask', `<kbd>${key}</kbd>${brake ? 'Set parking brake' : jet ? 'Overhead · Engines' : 'Checklist · Shutdown'}`); }
+    setHidden('gtOk', !b); if (b) { setText('gtOk', b.diverted ? `Diverted to ${r.to}` : b.inTime ? 'Within 15 minutes' : 'More than 15 minutes late'); setClass('gtOk', b.diverted || !b.inTime ? 'amber' : ''); }
+    setHidden('gtGo', !b); setHidden('gtKey', busy);   // Enter belongs to the radio until it has nothing to do
+  }
+}
+/** The radio card of a route: the last instruction, or the call that waits for an answer. The other words are behind K. */
+function routeRadio(s, now) {
+  const r = s.route.radio, log = [...$('radioLog').children], cs = s.route.flightNo || 'Kilo Alpha', said = (re) => log.findLast((d) => re.test(d.className))?.lastChild.textContent, late = r.state === 'noanswer';
+  const again = r.toName ? `Contact ${r.toName} ${r.toFreq}.` : r.last.replace(/^[^,]*, /, '').replace(/^./, (c) => c.toUpperCase());
+  setText('comTalk', (late ? `No answer from ${cs}. ${again}` : r.state === 'wait' ? said(/radio/) : s.ai ? said(/atc/) || said(/radio/) : r.last) || 'Monitoring frequency'); setClass('comTalk', late ? 'late' : '');
+  const d = log.at(-1), crew = d && /crew|gpws/.test(d.className) && now < s.spk.radio + 4000; setText('comCrew', crew ? `${d.firstChild.textContent} · ${d.lastChild.textContent}` : '');
+  setHidden('radio', document.body.hasAttribute('data-gate') && !r.ask && r.state !== 'wait' && !crew);
 }
 function updateUI(s, force) {
   const ac = s.ac, c = ac.ctl, jet = ac.type === 'a320';
@@ -1337,13 +1573,13 @@ function updateUI(s, force) {
     uiC.rest = lead(uiC.rest, 100);
     if (!uiC.head && s.mode === 'lesson') uiC.head = s.item.title.replace(/^\d+\.\s*/, '').split(':')[0];
   }
-  if (s.aftermath || (s.cabin.decision && !s.endRes)) {   // the stop was not normal: the captain decides now
-    const cab = s.cabin, dead = !ac.anyEngine;
-    name = 'CAPTAIN'; step = 'AFTER THE STOP'; text = '';
-    title = !cab.stopped ? 'Keep it straight' : cab.evac.ordered ? 'Evacuation' : cab.remainSeated ? 'Passengers stay seated' : 'Your decision';
-    hint = !cab.stopped ? 'Brakes. Hold the centreline until the aircraft stops.' : cab.evac.ordered ? (s.out.state.evac.done ? 'Everybody who can walk is outside. Wait for the fire service.' : dead ? 'People leave the aircraft now.' : 'Stop the engines now: <kbd>O</kbd> engine masters OFF.') : cab.remainSeated ? 'Wait for the fire service.' : `${c.parkBrake ? '' : 'Parking brake <kbd>B</kbd>. '}${dead ? '' : `Overhead panel <kbd>O</kbd> : ${jet ? 'engine masters' : 'mixture'} OFF${jet && cab.fire ? ', FIRE push-buttons' : ''}. `}Then give your order (keys 9 and zero).`;
+  updateDuty(s);
+  if (s.aftermath) {   // an accident: hold the aircraft first. The card of updateDuty() comes after the stop
+    name = 'CAPTAIN'; step = ''; text = '';
+    title = s.aftermath.stopT <= 0 ? 'Keep it straight' : leaving(s) ? 'Evacuating' : 'After the stop'; hint = s.aftermath.stopT > 0 ? '' : 'Brakes. Hold the centreline until the aircraft stops.';
   }
   if (ac.crashed && !ac.wreck?.survivable) { title = ''; hint = ''; text = ''; }   // no advice after this
+  updateRoute(s, hint, now, force);   // route-hud: strip, commentary, navigation log, descent, decision, stand
   setText('coachName', name); setText('coachStep', step); setText('coachHead', title || uiC.head); setHTML('coachHint', hint || (s.ai ? esc(uiC.rest) : ''));
   // the words of the voice: in full, and only when the player asks for them
   const more = text.length > (title || uiC.head).length + 2;
@@ -1359,26 +1595,30 @@ function updateUI(s, force) {
     s.item.tasks.forEach((t, i) => { const k = s.taskDone[i] ? 'ok' : t.live ? 'bad' : i === job ? 'cur' : ''; if (tasks.children[i].className !== k) tasks.children[i].className = k; });
     if (uiC.job !== job) { uiC.job = job; tasks.children[job]?.scrollIntoView({ block: 'nearest' }); }
   } else if (tasks.children.length) tasks.innerHTML = '';
-  const cb = $('coachBtn'); cb.style.display = s.aftermath || s.ai ? 'flex' : 'none'; if (s.aftermath) setHTML('coachBtn', 'Skip to report <kbd>Tab</kbd>'); else if (s.ai) setHTML('coachBtn', 'I have control <kbd>Tab</kbd>');
+  const cb = $('coachBtn'); cb.style.display = s.ai ? 'flex' : 'none'; if (s.aftermath) setHTML('coachBtn', 'Skip to report <kbd>Tab</kbd>'); else if (s.ai) setHTML('coachBtn', 'I have control <kbd>Tab</kbd>');
   // the key primer goes when the card needs its room
   if (primer.on && $('primer').getBoundingClientRect().bottom > $('inputs').getBoundingClientRect().top - 4) primer.hide();
-  // ---- radio
-  const cp = s.ai ? null : s.cabin.prompt(), cabinCall = !cp ? '' : [cp, cp.alt].filter(Boolean).map((k) => `<kbd>${k.key}</kbd><span>${k.text}</span>`).join('');
-  const pr = s.ai || s.aftermath ? '' : s.atc.prompt(), waiting = pr.startsWith('Wait');
-  const stn = s.atc.station, call = (!pr ? '' : waiting ? (cabinCall ? '' : 'Waiting for ' + stn.name.toLowerCase()) : `<kbd>Enter</kbd><span>${pr}</span>`) + cabinCall, last = s.atc.last;
+  // ---- cabin strip: belt sign, cabin, the captain's next call. No calls in a demonstration and in a checkride
+  const cp = s.ai || (s.cfg.mode === 'exam' && !s.aftermath) || s.endRes || leaving(s) ? null : s.cabin.prompt(), [cabText, cabKind] = cabinWords(s, cp);
+  setHTML('cabPrompt', [cp, cp?.alt].filter(Boolean).map((k) => `<kbd>${k.key}</kbd><span>${k.text.replace(' (zero)', '')}</span>`).join(''));
+  setText('cabState', cabText); setClass('cabState', cabKind);
+  setHidden('belt', !jet); setText('beltT', ac.sys.seatbelts ? 'ON' : 'OFF'); setClass('belt', ac.sys.seatbelts ? 'on' : '');
+  setText('viewName', VIEW_NAME[cam.view] || 'Cabin');
+  if (cam.view === 'cabin') setText('placeName', PLACE[cabin?.place] || 'Loading');
+  setHidden('chipRate', s.rate <= 1 || !!$('rtRate').offsetParent /* route-hud: the strip shows it */); setText('chipRate', '×' + s.rate); setHidden('chipMouse', !mouseYoke);
+  setHidden('chipNet', !net.on); setText('chipNet', net.status); setClass('chipNet', 'chip ' + (net.status.startsWith('ONLINE') ? 'green' : net.status === 'CONNECTING' ? '' : 'amber'));
+  // ---- radio: the only place for Enter
+  const pr = s.ai || s.aftermath ? '' : s.atc.prompt(), waiting = pr.startsWith('Wait'), rr = s.flight && s.route.radio;   // rr: route-hud
+  const stn = s.atc.station, call = (t) => (!pr ? '' : waiting ? 'Waiting for ' + (rr ? 'reply' : stn.name.toLowerCase()) : `<kbd>Enter</kbd><span>${t}</span>`), last = s.atc.last, short = rr?.toName ? `Contact ${rr.toName.split(' ').pop()} ${rr.toFreq}` : CALL[pr] || pr;
   setText('comName', stn.name); setText('comFreq', stn.freq);
-  setHTML('radioPrompt', call); setClass('radioPrompt', waiting && !cabinCall ? 'waiting' : '');
-  // the overhead panel covers the radio: the last clearance and the next call stay in a strip under the view keys
+  if (rr) routeRadio(s, now);
+  setHTML('radioPrompt', call(rr ? short : pr)); setClass('radioPrompt', waiting ? 'waiting' : '');
+  // the overhead panel covers the radio: the last clearance and the next call stay under the cabin strip
   const cover = s.ui.switchesOpen && !s.endRes, said = cover && last ? `${last.tag} · ${last.short || last.text}` : '';
   if (uiC.stripText !== said) $('strip').title = said && last.text;   // the full words
-  setText('stripText', said); setHTML('stripPrompt', cover ? call : ''); setClass('strip', 'ui glass' + (said || (cover && call) ? ' on' : ''));
+  setText('stripText', said); setHTML('stripPrompt', cover ? call(short) : ''); setClass('stripPrompt', waiting ? 'waiting' : ''); setClass('strip', 'glass' + (said || (cover && pr) ? ' on' : ''));
   setText('xpdr', 'XPDR ' + ac.sys.xpdr); setClass('xpdr', 'mono' + (/^7[67]00$/.test(ac.sys.xpdr) ? ' emer' : ''));
-  setClass('radio', 'glass' + (now < s.spk.radio ? ' speaking' : ''));
-  // ---- status: view, time rate, mouse flying, multiplayer
-  setText('viewName', VIEW_NAME[cam.view] || 'Cabin');
-  $('chipRate').hidden = s.rate <= 1; setText('chipRate', 'Time ×' + s.rate);
-  $('chipMouse').hidden = !mouseYoke;
-  $('chipNet').hidden = !net.on; setText('chipNet', net.status); setClass('chipNet', 'chip ' + (net.status.startsWith('ONLINE') ? 'green' : net.status === 'CONNECTING' ? '' : 'amber'));
+  setClass('radio', 'glass' + (now < s.spk.radio ? ' speaking' : '') + (rr && transcript ? ' log' : '') /* route-hud: K = all the words */);
   // ---- the end of the flight, said once
   if (s.endRes && !s._moment) {
     s._moment = true;
@@ -1388,11 +1628,11 @@ function updateUI(s, force) {
   }
   // ---- flight strip (external views)
   const vs = Math.round(ac.vsInd / 50) * 50, gp = ac.surf.gearPos;
-  setText('hIas', String(Math.round(ac.iasInd))); setText('hAlt', num(Math.round(ac.altInd / 10) * 10)); setText('hVs', (vs > 0 ? '+' : '') + num(vs)); setText('hHdg', pad3(mag(ac.hdgInd)) + '°');
+  setText('hIas', String(Math.round(ac.iasInd))); setText('hAlt', num(Math.round(ac.altInd / 10) * 10)); setText('hVs', (vs > 0 ? '+' : '') + num(vs)); setText('hHdgL', s.flight ? 'Track' : 'Hdg'); setText('hHdg', pad3(mag(s.flight && ac.gs > 5 ? ac.track : ac.hdgInd)) + '°'); setText('hFuel', num(Math.round(ac.fuelKg)));   // route-hud: true track, fuel
   setClass('hIasC', ac.stallWarn || ac.ias > Math.min(ac.spec.limits.vne, ac.spec.limits.vmo) + 3 ? 'warn' : '');
   setText('hPwrL', jet ? 'N1' : 'RPM'); setText('hPwr', jet ? Math.round(Math.max(...ac.engines.map((e) => e.n1))) + '%' : String(Math.round(ac.engines[0].rpm / 10) * 10));
   setText('hFlap', ac.spec.flaps[c.flapIndex].label);
-  setText('hGear', gp === 1 ? 'DN' : gp === 0 ? 'UP' : 'MOV'); setClass('hGearC', gp === 1 || gp === 0 ? '' : 'caution');
+  setText('hGear', s.flight && !ac.spec.gear.retractable ? 'FIXED' : gp === 1 ? 'DN' : gp === 0 ? 'UP' : 'MOV'); setClass('hGearC', gp === 1 || gp === 0 ? '' : 'caution');
   setText('hBrk', c.parkBrake ? 'PARK' : c.brake > 0.1 ? 'ON' : 'OFF'); setClass('hBrkC', c.parkBrake ? 'caution' : '');
   setClass('inputs', 'ui glass' + (auto ? ' auto' : ''));
   // ---- autopilot (flight control unit): green = engaged, cyan = armed
@@ -1400,11 +1640,12 @@ function updateUI(s, force) {
   setClass('apOn', ap.on ? 'on' : ''); setClass('apThr', ap.athr ? 'on' : '');
   setClass('apAppr', ap.locCaptured ? 'on' : ap.apprArmed ? 'armed' : ''); setText('apAppr', ap.gsCaptured ? 'LOC G/S' : ap.locCaptured ? 'LOC' : 'APPR');
   setText('apIls', 'ILS ' + AIRPORT.runway.ends[ap.ilsEnd].name);
-  setText('apHdg', pad3(mag(ap.hdgSel))); setText('apAlt', String(Math.round(ap.altSel))); setText('apVs', ap.on && ap.vert === 'VS' ? (ap.vsSel > 0 ? '+' : '') + ap.vsSel : '---'); setText('apSpd', String(Math.round(ap.spdSel)));
+  setClass('apNav', ap.on && ap.lat === 'NAV' ? 'on' : '');   // route-hud: green only while it follows the plan
+  setText('apHdg', s.flight && ap.on && /NAV|LOC/.test(ap.lat) ? '---' : pad3(mag(ap.hdgSel))); setText('apAlt', String(Math.round(ap.altSel))); setText('apVs', ap.on && ap.vert === 'VS' ? (ap.vsSel > 0 ? '+' : '') + ap.vsSel : '---'); setText('apSpd', String(Math.round(ap.spdSel)));
   // ---- overhead panel: rocker position and state of each switch
   if (s.ui.switchesOpen) {
     for (const w of s.sw) {
-      const on = !!w.get(), txt = (w.status && w.status()) || (on ? (w.hold ? 'START' : 'ON') : 'OFF');
+      const on = !!w.get(), txt = (w.status && w.status()) || (/^fire\d/.test(w.id) ? (on ? 'OUT' : 'IN') : on ? (w.hold ? 'START' : 'ON') : 'OFF');
       // a burning engine lights its FIRE switch; a failed alternator shows FAULT
       const alert = (w.id === 'fire1' && ac.engines[0].fire) || (w.id === 'fire2' && ac.engines[1]?.fire), fault = w.id === 'alternator' && on && ac.fail.alternator;
       const k = (on ? 'on ' : '') + (alert ? 'alert' : fault ? 'fault' : LAMP[txt] || '');

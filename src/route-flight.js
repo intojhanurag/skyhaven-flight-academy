@@ -105,7 +105,8 @@ export class RouteFlight {
     const last = R.points.findIndex((p) => p.alt?.at), k = Math.min(last, Math.max(1, R.points.findIndex((p, i) => i > 0 && Math.hypot(p.X - f.x, p.Z - f.z) < d)));
     return { ...R, points: [{ id: 'PPOS', X, Z }, ...R.points.slice(k)] };
   }
-  divert(to, ac) { const R = this.way(to, ac); this.diverted = { from: this.dest, to }; this._load(R); this.onReplan?.('divert'); }
+  divert(to, ac) { const R = this.way(to, ac); this.diverted = { from: this.dest, to }; this._load({ ...R, flightNo: this.route.flightNo });   // a flight keeps its call sign when it diverts
+    this.onReplan?.('divert'); }
   /** After a go-around: straight ahead, a left circuit at the altitude of the approach, and the same approach again. */
   missed(ac) { const [X, Z] = this.locate(ac), R = this.route, ft = this.path.first[1]; this.goArounds++; this._load({ ...R, cruiseFt: ft, cruiseKt: R.vfr ? 90 : 210, points: [{ id: 'PPOS', X, Z }, ...missedApproach(R)] }); this.onReplan?.('missed'); }
   /** Puts the departure airport in place, before the aircraft is placed at the stand. */

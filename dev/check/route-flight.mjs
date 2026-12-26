@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 const ONLY = process.env.ONLY || 'abcdefghjr', SHOTS = !!process.env.SHOTS;
 /** What the page needs: keys, the scripted player, a loop that runs until something is true. */
-const LIB = `
+export const LIB = `
   const sim = window.__sim, $ = (q) => document.querySelector(q), raf = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
   const RF = await import('/src/route-flight.js'), T = await import('/src/terrain.js'), nav = await import('/src/nav.js'), { SITES } = await import('/src/airports.js'), { AIRPORT, onRunway } = await import('/src/airport.js'), { store } = await import('/src/ui.js'), career = await import('/src/career.js');
   const key = (code) => { window.dispatchEvent(new KeyboardEvent('keydown', { code, key: code, bubbles: true, cancelable: true })); window.dispatchEvent(new KeyboardEvent('keyup', { code, key: code })); };

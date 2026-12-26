@@ -71,7 +71,7 @@ export default async (p) => {
   await p.eval(`window.__sim.startSession({ mode: 'free', aircraft: 'a320', start: 'air', wx: 'clear', time: 'day' })`);
   ok('flight: the cabin loads', await (async () => { for (let i = 0; i < 240; i++) { if ((await files()).some((f) => f.includes('assets/cabin/cabin.glb'))) return true; await p.wait(250); } return false; })());
   await p.wait(6000);
-  await p.key('Digit6'); await p.wait(400); const v = await p.eval('return [window.__sim.cam.view, document.querySelector("#viewName").textContent, window.__sim.S.ac.roll]'); ok('key 6: cabin view', v[0] === 'cabin' && v[1] === 'Cabin', v);
+  await p.key('Digit6'); await until('document.querySelector("#viewName").textContent === "Cabin"', 60); const v = await p.eval('return [window.__sim.cam.view, document.querySelector("#viewName").textContent, window.__sim.S.ac.roll]'); ok('key 6: cabin view', v[0] === 'cabin' && v[1] === 'Cabin', v);
   await p.wait(1500); const a = await p.eval('return window.__sim.cam.place'); await p.key('ArrowRight'); await p.wait(700); const b = await p.eval('return [window.__sim.cam.place, window.__sim.S.ac.ctl.roll]'); await p.key('ArrowRight'); await p.wait(700); const c = await p.eval('return window.__sim.cam.place');
   ok('right arrow: next place, the aircraft does not roll', b[0] && b[0] !== a && c !== b[0] && b[1] === 0, [a, b, c]);
   await p.key('KeyV'); await p.wait(300); ok('key V: goes on to the cockpit', await p.eval('return window.__sim.cam.view === "cockpit"'));

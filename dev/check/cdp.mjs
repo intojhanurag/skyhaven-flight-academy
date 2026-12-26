@@ -29,6 +29,7 @@ ws.onmessage = (m) => {
 const send = (method, params = {}) => new Promise((r) => { const i = ++id; pend.set(i, r); ws.send(JSON.stringify({ id: i, method, params })); });
 await send('Runtime.enable'); await send('Log.enable'); await send('Page.enable'); await send('Emulation.setDeviceMetricsOverride', { width: W, height: H, deviceScaleFactor: 1, mobile: false });
 await send('Page.addScriptToEvaluateOnNewDocument', { source: "try { speechSynthesis.speak = (u) => { setTimeout(() => u.onend && u.onend({}), Math.max(400, u.text.length * 55)); }; } catch {}" });   // tests are silent: the speech of the browser goes past --mute-audio
+await send('Emulation.setFocusEmulationEnabled', { enabled: true });   // a covered window or a locked screen must not stop the pictures
 const page = {
   logs, send,   // send: a raw DevTools command (flights-ui.mjs changes the window size and the clock)
   wait: sleep,
@@ -43,6 +44,7 @@ const page = {
   },
   async shot(name) { const r = await send('Page.captureScreenshot', { format: 'png' }); const f = path.join(OUT, name + '.png'); writeFileSync(f, Buffer.from(r.result.data, 'base64')); return f; },
   async key(code, key = code, ms = 60) { await send('Input.dispatchKeyEvent', { type: 'keyDown', code, key }); await sleep(ms); await send('Input.dispatchKeyEvent', { type: 'keyUp', code, key }); },
+  async size(w, h) { await send('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: 1, mobile: false }); },
   async click(x, y) { for (const type of ['mousePressed', 'mouseReleased']) await send('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1 }); },
 };
 let code = 0;
