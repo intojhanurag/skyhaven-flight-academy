@@ -33,6 +33,7 @@ ws.onmessage = (m) => {
 };
 const send = (method, params = {}) => new Promise((r) => { const i = ++id; pend.set(i, r); ws.send(JSON.stringify({ id: i, method, params })); });
 await send('Runtime.enable'); await send('Log.enable'); await send('Page.enable');
+await send('Page.addScriptToEvaluateOnNewDocument', { source: "try { speechSynthesis.speak = (u) => { setTimeout(() => u.onend && u.onend({}), Math.max(400, u.text.length * 55)); }; } catch {}" });   // tests are silent: the speech of the browser goes past --mute-audio
 const page = {
   logs,
   wait: sleep,
