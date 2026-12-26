@@ -1,0 +1,28 @@
+// Cessna 172: instructor or passenger in the right seat, people in the rear seats by number. After a forced landing they get out and stand near the aircraft.
+import * as THREE from 'three';
+import { createPeople } from './people.js'; import { createFlightDeck, SEAT2 } from './flightdeck.js'; import { HEADSET } from './headset.js'; import { rnd } from './shell.js';
+const PI = Math.PI, clamp = (x, a = 0, b = 1) => Math.max(a, Math.min(b, x));
+export async function createSmall({ acGroup, frame, hooks }) {
+  const G = new THREE.Group(); G.name = 'c172-people'; acGroup.add(G); const people = await createPeople(G, frame.group), deck = await createFlightDeck(acGroup, 'c172'), S = SEAT2.c172, A = people.ADULT;
+  const mk = (c, seed, x, y, z, pose, o = {}) => { const p = people.add(c, seed, { yaw: PI, flags: 1, inside: false, on: true, ...o }); p.pos.set(x, y, z); p.pose(pose, 0); return { p, r: rnd(seed), seat: pose, home: p.pos.clone(), here: true }; };
+  const all = [mk(people.PILOT, 811, S.x, S.y, S.z, 'lowLap', { amt: 0, scale: 1 }), mk(A[3], 812, -S.x, S.y, S.z, 'lowYoke', { amt: 0 }), mk(A[5], 813, 0.20, S.y - 0.02, S.z + 0.86, 'lowRest', { scale: 0.94 }), mk(A[8 % A.length], 814, -0.20, S.y - 0.02, S.z + 0.86, 'lowLap', { scale: 0.94 })]; people.build(); const sets = all.map((a) => HEADSET(people, a.p, G)); for (const s of sets) s.mesh.castShadow = true;
+  const st = { ready: true, seated: 1, standing: 0, braced: 0, masksOn: 0, out: 0, total: 2, evacSeconds: 0, evacDone: false, slides: {}, injuredRisk: 0, closed: false, reason: '' }, say = (w, x) => { try { hooks.say?.(w, x); } catch { /* a voice must not stop the flight */ } }; let ev = 0, t = 0, was = '', inside = false;
+  function* wait(s) { while (s > 0) s -= yield; }
+  function* walk(p, pts, v) { for (const [x, z] of pts) for (;;) { const dt = yield, dx = x - p.pos.x, dz = z - p.pos.z, d = Math.hypot(dx, dz); if (d < 0.06) break; const s = Math.min(d, v * dt); p.play(v > 1.9 ? 'run' : 'walk', 16); p.t += s / (1.28 * p.body.k * (v > 1.9 ? 1.6 : 1)); p.pos.x += dx / d * s; p.pos.z += dz / d * s; p.pos.y = frame.floor(p.pos.x, p.pos.z); p.yaw += Math.atan2(Math.sin(Math.atan2(dx, dz) - p.yaw), Math.cos(Math.atan2(dx, dz) - p.yaw)) * Math.min(1, dt * 7); } }
+  function* leave(a, i) { const p = a.p, s = i === 1 || i === 3 ? -1 : 1; yield* wait([1.6, 2.6, 5.2, 6.2][i]); p.flags = 0; p.pose('rise', 0.5); yield* wait(0.5); const from = p.pos.clone(), y0 = p.yaw; frame.toOut(p); a.gone = true; const b = p.pos.clone(), e = new THREE.Vector3(s * 1.25, 0, 0.55); e.y = frame.floor(e.x, e.z); p.pose('duck', 0.4); for (let u = 0; u < 1;) { u = Math.min(1, u + (yield) / 1.1); p.pos.lerpVectors(b, e, u); p.yaw = y0 + s * -PI / 2 * u; if (u > 0.6) p.pose('stand', 0.4); } void from;
+    const side = (hooks.fireRight ? -1 : 1), gx = side * (13 + (i % 2) * 1.3), gz = 11 + (i >> 1) * 1.4 + i * 0.35; yield* walk(p, [[s * 3.2, 3.4], ...(s !== side ? [[s * 3.4, 8.6]] : []), [gx, gz]], a.r > 0.4 ? 2.4 : 1.7); a.out = true; const face = Math.atan2(-p.pos.x, -p.pos.z) + (a.r - 0.5) * 0.8; for (let u = 0; u < 1;) { u += (yield) * 2; p.yaw += Math.atan2(Math.sin(face - p.yaw), Math.cos(face - p.yaw)) * 0.2; } for (let k = 0; ; k++) { p.pose(['standPhone', 'standCold', 'standLook', 'standCross', 'standHands'][Math.floor(rnd(i * 3 + k) * 5)], 0.9); yield* wait(6 + rnd(k + i) * 9); } }
+  return {
+    status: st, people, deck, all, setView: () => false, setVisible(on) { inside = on; },
+    update(dt, s, eye, zoom) {
+      t += dt; const pax = clamp(s.pax ?? 1, 0, 3), n = 1 + pax; all.forEach((a, i) => { a.here = i === 1 || pax >= (i || 1); a.p.hidden = !a.here; }); const dead = s.souls ? s.souls.reduce((k, p) => k + (p.hurt === 3), 0) : s.alive == null ? 0 : Math.max(0, n - s.alive), lost = all.filter((a) => a.lost).length;
+      for (const a of [0, 3, 2, 1].map((i) => all[i]).filter((a) => a.here && !a.lost && !a.gone).slice(0, Math.max(0, dead - lost))) { a.lost = true; a.job = null; }      // who does not come out stays in the seat and does not move; the captain is the player: last
+      st.closed = dead > 0; st.reason = dead > 0 ? 'Cabin not reachable' : ''; const g = s.g || { x: 0, y: 1, z: 0 };
+      if (s.evac && s.stopped && !ev) { ev = 1e-6; frame.freeze(); say('captain', 'Everybody out! Move away from the aircraft!'); all.forEach((a, i) => { if (a.lost) return; a.job = leave(a, i); a.job.next(); }); }
+      const mode = s.brace ? 'brace' : 'fly'; if (mode !== was && !ev) { was = mode; if (s.brace) say('captain', 'Brace! Doors unlocked. Belts tight.'); all.forEach((a, i) => a.lost || a.p.pose(s.brace ? 'lowTense' : a.seat, 0.5)); }
+      for (const a of all) { if (a.job) a.job.next(dt); else if (!a.lost) { a.p.roll = -g.x * 0.05; a.p.pitch = clamp(g.z, -0.5, 0.5) * 0.06; } } deck.person.gone = !all[0].here || all[0].gone || false; if (ev) { const here = all.filter((a) => a.here); st.out = here.filter((a) => a.gone).length; if (!st.evacDone) { ev += dt; st.evacSeconds = ev; st.evacDone = st.out >= here.filter((a) => !a.lost).length; } }
+      st.total = n; st.seated = all.filter((a) => a.here && !a.job).length; st.standing = n - st.seated; st.braced = s.brace && !ev ? st.seated : 0; const hit = clamp((Math.abs(g.y - 1) - 1.6) / 2.5) + clamp((Math.abs(g.z) - 1.2) / 3); st.injuredRisk = Math.max(st.injuredRisk, clamp(hit) * (s.brace ? 0.35 : 1));
+      deck.update(dt, s); people.draw(dt, eye, zoom, null, { in: false, out: (p) => !deck.on || !p.on }); sets.forEach((h, i) => { h.update(); const p = all[i].p; h.mesh.visible = !p.hidden && p.on && !deck.on; });
+    },
+    dispose() { deck.dispose(); sets.forEach((s) => s.dispose()); people.dispose(); G.removeFromParent(); },
+  };
+}

@@ -1,0 +1,18 @@
+{
+  "name": "aircraft-build",
+  "private": true,
+  "type": "module",
+  "description": "Dev-time only: turns the FlightGear sources in assets-src/aircraft into the GLB files in assets/aircraft.",
+  "scripts": {
+    "fetch": "node fetch.mjs",
+    "build": "node a320.mjs && node c172.mjs && node cockpit.mjs",
+    "cabin": "node cabin.mjs && node people.mjs"
+  },
+  "devDependencies": {
+    "@gltf-transform/core": "^4.5.1",
+    "@gltf-transform/extensions": "^4.5.1",
+    "@gltf-transform/functions": "^4.5.1",
+    "meshoptimizer": "^1.3.0",
+    "sharp": "^0.35.6"
+  }
+}

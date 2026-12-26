@@ -1,0 +1,50 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>test-instruments</title>
+<link rel="stylesheet" href="/css/base.css">
+<style>
+  html, body { margin: 0; height: 100%; background: #1a2733; color: #9ab; font: 12px/1.7 Menlo, monospace; overflow: hidden; }
+  #info { position: fixed; left: 8px; top: 8px; right: 8px; }
+  #info a { color: #6cf; margin-right: 8px; } #info a.on { color: #fff; font-weight: bold; }
+  canvas { position: fixed; left: 0; bottom: 0; width: 100vw; height: 38vh; display: block; }
+</style>
+</head>
+<body>
+<div id="info"></div>
+<canvas id="panel"></canvas>
+<script type="module">
+// The two instrument panels with fixed data. ?type=a320|c172 &case=<old case or flight moment> &fail=<failure> &range=<NM> &qnh=<hPa> &std=1 &frame=<airport> &still (no movement) &full (panel only)
+import { createPanel } from '../src/instruments.js';
+import { CASES, MOMENTS, FAILS, make } from './instruments-fixture.js';
+
+const q = new URLSearchParams(location.search), kase = q.get('case') || 'cruise', type = MOMENTS[kase]?.type || q.get('type') || 'c172', still = q.has('still');
+const o = { fail: q.get('fail'), range: q.get('range'), qnh: q.get('qnh'), std: q.get('std'), frame: q.get('frame') };
+if (q.has('full')) { document.getElementById('panel').style.height = '100vh'; document.getElementById('info').style.display = 'none'; }      // to take a picture of the panel only
+const to = (set) => { const u = new URLSearchParams(q); for (const k in set) if (set[k] === null) u.delete(k); else u.set(k, set[k]); return '?' + u; };
+const row = (name, list) => name + ': ' + list.map(([label, set]) => `<a href="${to(set)}" class="${Object.entries(set).every(([k, v]) => q.get(k) === v) ? 'on' : ''}">${label}</a>`).join('');
+document.getElementById('info').innerHTML = [
+  row('flight', Object.keys(MOMENTS).map((k) => [k, { case: k, type: null, fail: null }])),
+  ...['c172', 'a320'].map((ty) => row(ty, CASES.map((k) => [k, { type: ty, case: k, fail: null }]))),
+  row('failure', [['none', { fail: null }], ...Object.keys(FAILS[type]).map((k) => [k, { fail: k }])]),
+  row('range', ['0.5', '1', '2', '5', '10', '20', '40'].map((k) => [k, { range: k }])), row('altimeter', [['1013', { qnh: '1013', std: null }], ['1030', { qnh: '1030', std: null }], ['STD', { std: '1' }]]),
+].join('<br>');
+
+const panel = createPanel(document.getElementById('panel'));
+// extra robustness checks: none of these may throw
+panel.draw(); panel.draw({}); panel.draw({ type: 'a320' }); panel.draw({ type: 'a320', ap: null, ils: {}, fd: {}, map: {}, engines: [null], speeds: null, flaps: {}, gear: {}, warnings: [null, {}], route: {}, fail: {}, tcas: {}, cabin: {}, brakeT: [], fuel: { tanks: [] } });
+panel.draw({ type: 'c172', ap: null, ils: {}, fd: {}, map: { x: 0, z: 0, route: [null, [1, 2]], traffic: [{}, null] }, marker: 7, messages: [null], engines: [], speeds: null, flaps: {}, gear: {}, warnings: [null, {}], ias: NaN, alt: 'x', route: { next: 'X' }, elec: {}, fuel: {} });
+console.log('SELFTEST OK');
+await document.fonts.load('15px "B612 Mono"'); await document.fonts.load('bold 15px "B612 Mono"'); panel.resize();
+const t0 = performance.now();
+function frame() {
+  const t = still ? 2.6 : (performance.now() - t0) / 1000;
+  if (!window.__hold) panel.draw(make(type, kase, t, o));      // __hold: the check script draws
+  requestAnimationFrame(frame);
+}
+frame();
+window.__inst = { panel, make, createPanel };
+</script>
+</body>
+</html>

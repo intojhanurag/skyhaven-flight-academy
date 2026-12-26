@@ -1,0 +1,251 @@
+<!DOCTYPE html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Audio test</title>
+<link rel="icon" href="data:,">
+<style>
+  body { font: 14px system-ui; margin: 20px; max-width: 1000px; background: #14181d; color: #dde3ea; }
+  fieldset { border: 1px solid #39424d; margin: 0 0 12px; display: flex; flex-wrap: wrap; gap: 8px 16px; }
+  label { display: inline-flex; gap: 6px; align-items: center; }
+  output { min-width: 4ch; font-variant-numeric: tabular-nums; }
+  button { font: inherit; }
+</style>
+<h1>Audio test</h1>
+<p><button id="start">Start sound (resume)</button> Change a control and listen.</p>
+<fieldset id="master"><legend>Master</legend></fieldset>
+<fieldset id="state"><legend>State (update)</legend></fieldset>
+<fieldset id="events"><legend>Events</legend></fieldset>
+<fieldset id="speech"><legend>Speech</legend></fieldset>
+<pre id="log"></pre>
+<script type="module">
+import { createAudio } from '../src/audio.js';
+const $ = (id) => document.getElementById(id);
+const auto = new URLSearchParams(location.search).has('autotest');
+
+// ------------------------------------------------------------ manual controls
+const s = { type: 'c172', view: 'cockpit', surface: 'runway', n: 0.3, running: true, starting: false, propRpm: 800,
+  ias: 0, onGround: true, groundSpeed: 0, flapsMoving: false, gearMoving: false, rain: 0, stall: false, overspeed: false,
+  masterWarn: false, apDisconnect: false, brakes: 0, spoilers: 0, reverse: 0, buffet: 0 };
+const stateOf = (x) => ({ ...x, engines: [0, 1].map(() => ({ n: x.n, running: x.running, starting: x.starting })) });
+
+function control(box, name, value, spec, fn) {
+  const l = document.createElement('label');
+  l.append(name);
+  let i;
+  if (Array.isArray(spec) && typeof spec[0] === 'string') {
+    i = document.createElement('select');
+    spec.forEach((o) => i.add(new Option(o)));
+    i.value = value;
+    i.onchange = () => fn(i.value);
+    l.append(i);
+  } else if (typeof value === 'boolean') {
+    i = Object.assign(document.createElement('input'), { type: 'checkbox', checked: value });
+    i.onchange = () => fn(i.checked);
+    l.append(i);
+  } else {
+    const o = document.createElement('output');
+    o.value = value;
+    i = Object.assign(document.createElement('input'), { type: 'range', min: spec[0], max: spec[1], step: (spec[1] - spec[0]) / 200, value });
+    i.oninput = () => { o.value = +(+i.value).toFixed(2); fn(+i.value); };
+    l.append(i, o);
+  }
+  box.append(l);
+}
+const button = (box, text, fn) => { const b = document.createElement('button'); b.textContent = text; b.onclick = fn; box.append(b); };
+
+const ranges = { propRpm: [0, 2700], ias: [0, 360], groundSpeed: [0, 80] };
+const lists = { type: ['c172', 'a320'], view: ['cockpit', 'external'], surface: ['runway', 'taxiway', 'apron', 'grass', 'water'] };
+const EVENTS = [['touchdown', 80], ['touchdown', 300], ['touchdown', 800], ['crash'], ['thunder', 400], ['thunder', 3000], ['click'], ['chime'], ['caution'],
+  ['gearLocked'], ['flapDetent'], ['radio'], ['success'], ['fail'], ['beep']];
+const LINES = [
+  ['Cessna one two three alpha bravo, wind two seven zero at eight, runway two seven, cleared for takeoff', { voice: 'atc', priority: 1 }],
+  ['Hold the nose just above the horizon and add a little right rudder.', { voice: 'instructor', priority: 0 }],
+  ['V one', { voice: 'crew', priority: 1 }], ['rotate', { voice: 'crew', priority: 1 }], ['positive climb', { voice: 'crew', priority: 1 }],
+  ['PULL UP', { voice: 'gpws', priority: 2 }], ['SINK RATE', { voice: 'gpws', priority: 2 }], ['FIFTY', { voice: 'gpws', priority: 2 }], ['RETARD', { voice: 'gpws', priority: 2 }],
+];
+
+if (!auto) {
+  const audio = createAudio();
+  $('start').onclick = () => audio.resume();
+  control($('master'), 'volume', 0.8, [0, 1], audio.setVolume);
+  control($('master'), 'muted', false, null, audio.setMuted);
+  control($('master'), 'paused', false, null, audio.setPaused);
+  control($('master'), 'speech', true, null, audio.setSpeech);
+  let run = true;
+  control($('master'), 'call update()', true, null, (v) => { run = v; });
+  button($('master'), 'stopAll', () => { audio.stopAll(); });
+  for (const k in s) control($('state'), k, s[k], lists[k] || ranges[k] || [0, 1], (v) => { s[k] = v; });
+  for (const [n, v] of EVENTS) button($('events'), v ? `${n} ${v}` : n, () => audio.event(n, v));
+  for (const [t, o] of LINES) button($('speech'), `${o.voice}: ${t.slice(0, 30)}`, () => audio.say(t, o));
+  let last = performance.now();
+  requestAnimationFrame(function tick(t) {
+    if (run) audio.update(stateOf(s), (t - last) / 1000);
+    last = t;
+    requestAnimationFrame(tick);
+  });
+}
+
+// ------------------------------------------------------------ autotest
+// Needs about 8 s of real time. With --virtual-time-budget Chrome dumps the page before the render test ends.
+function log(...a) { $('log').textContent += a.join(' ') + '\n'; }
+function assert(ok, msg) { if (!ok) throw new Error(msg); }
+const sleep = (ms) => new Promise((r) => { setTimeout(r, ms); });
+
+async function autotest() {
+  await liveTest();
+  await speechTest();
+  await renderTest();
+}
+
+async function liveTest() {
+  const audio = createAudio();
+  const all = () => {
+    audio.setMuted(false); audio.setVolume(0.7); audio.setVolume(NaN); audio.setPaused(true); audio.setPaused(false);
+    audio.update({}, 0.016); audio.update(undefined, undefined); audio.update({ engines: [null], ias: NaN, surface: 'moon', type: 'x' }, 0.016);
+    for (const [n, v] of EVENTS) audio.event(n, v);
+    audio.event('nope'); audio.event('touchdown'); audio.event('thunder'); audio.event('constructor');
+    for (const [t, o] of LINES) audio.say(t, o);
+    audio.say(); audio.say('x', null); audio.setSpeech(false); audio.say('no'); audio.setSpeech(true); audio.stopAll();
+  };
+  all();
+  audio.resume();
+  for (let i = 0; i < 40; i++) {
+    audio.update({ ...stateOf(s), type: i % 20 < 10 ? 'c172' : 'a320', stall: i % 3 === 0, overspeed: i % 4 === 0, masterWarn: i % 5 === 0, apDisconnect: i % 6 === 0 }, 0.016);
+    if (i % 10 === 0) all();
+    await sleep(16);
+  }
+  log('live API: ok');
+}
+
+// The queue rules, checked with a fake speech engine (each phrase takes 200 ms).
+async function speechTest() {
+  const realNow = performance.now.bind(performance);
+  let skew = 0;
+  performance.now = () => realNow() + skew;
+  const said = [];
+  let timer;
+  const fake = {
+    getVoices: () => [{ name: 'Albert', lang: 'en-US', localService: true }, { name: 'Daniel', lang: 'en-GB', localService: true }, { name: 'Samantha', lang: 'en-US', localService: true }],
+    speak(u) { said.push(u.text); fake.voice = u.voice.name; timer = setTimeout(() => u.onend(), 200); },
+    cancel() { clearTimeout(timer); },
+  };
+  Object.defineProperty(window, 'speechSynthesis', { value: fake, configurable: true });
+  window.SpeechSynthesisUtterance = class { constructor(t) { this.text = t; } };
+  const audio = createAudio();
+  const expect = async (name, list, ms = 1500) => {
+    await sleep(ms);
+    assert(said.join('|') === list.join('|'), `${name}: got ${said.join('|')}`);
+    log('speech', name + ': ok');
+    said.length = 0;
+    skew += 3000;
+  };
+  audio.say('a', { priority: 0 }); audio.say('b', { priority: 0 }); audio.say('V one', { voice: 'crew', priority: 1 }); audio.say('rotate', { voice: 'crew', priority: 1 }); audio.say('b');
+  await expect('order + duplicate', ['a', 'V one', 'rotate', 'b']);
+  audio.say('clearance', { voice: 'atc', priority: 1 });
+  await sleep(300);
+  audio.say('PULL UP', { voice: 'gpws', priority: 2 }); audio.say('PULL UP', { voice: 'gpws', priority: 2 });
+  await sleep(120);
+  assert(fake.voice === 'Daniel', 'gpws voice ' + fake.voice);
+  await expect('warning interrupts, message repeats', ['clearance', 'pull up', 'clearance']);
+  audio.say('long'); audio.say('old'); skew += 9000;
+  await expect('stale dropped', ['long'], 800);
+  audio.say('one'); await sleep(100); audio.setPaused(true); audio.say('two'); skew += 20000; await sleep(300); audio.setPaused(false);
+  await expect('pause and restore', ['one', 'one', 'two'], 900);
+  audio.say('x'); audio.say('y'); audio.stopAll();
+  await expect('stopAll', [], 400);
+  performance.now = realNow;
+}
+
+// Render to memory; check level, clipping and engine pitch.
+const SR = 44100;
+const FIRE_AT = 0.5;
+async function render(seconds, frame, fire) {
+  const ctx = new OfflineAudioContext(2, SR * seconds, SR);
+  const audio = createAudio(ctx);
+  audio.setVolume(1);
+  for (let t = 0; t < seconds; t += FIRE_AT / 8) ctx.suspend(t).then(() => { if (frame) audio.update(frame(t), 0.05); if (fire && t === FIRE_AT) audio.event(...fire); ctx.resume(); });
+  const buf = await ctx.startRendering();
+  const L = buf.getChannelData(0);
+  const R = buf.getChannelData(1);
+  let peak = 0; let sum = 0; let n = 0; let bad = 0;
+  const from = fire ? 0 : Math.floor(L.length / 2);        // after the glides settle
+  for (let i = 0; i < L.length; i++) {
+    peak = Math.max(peak, Math.abs(L[i]), Math.abs(R[i]));
+    if (!Number.isFinite(L[i])) bad++;
+    if (i >= from) { sum += L[i] ** 2; n++; }
+  }
+  return { L, peak, rms: Math.sqrt(sum / n), db: 10 * Math.log10(sum / n + 1e-12), bad };
+}
+function power(x, f) {   // Goertzel on the last second
+  const w = 2 * Math.cos((2 * Math.PI * f) / SR);
+  let a = 0; let b = 0;
+  for (let i = x.length - SR; i < x.length; i++) { const c = x[i] + w * a - b; b = a; a = c; }
+  return a * a + b * b - w * a * b;
+}
+async function renderTest() {
+  const eng = (type, n, o) => ({ type, view: 'cockpit', onGround: true, engines: [0, 1].slice(0, type === 'c172' ? 1 : 2).map(() => ({ n, running: true, ...o?.e })), ...o });
+  const air = { onGround: false };
+  const cases = {
+    'empty {}': [{}, true],
+    'c172 idle': [eng('c172', 0.25, { propRpm: 700 })],
+    'c172 full': [eng('c172', 1, { propRpm: 2700, ias: 70, ...air })],
+    'c172 full external': [eng('c172', 1, { propRpm: 2700, ias: 70, view: 'external', ...air })],
+    'c172 cruise': [eng('c172', 0.75, { propRpm: 2400, ias: 115, ...air })],
+    'c172 starter': [eng('c172', 0, { propRpm: 160, e: { running: false, starting: true } })],
+    'c172 glide, engine off': [eng('c172', 0, { propRpm: 0, ias: 68, ...air, e: { running: false } })],
+    'c172 stall + buffet': [eng('c172', 0.3, { propRpm: 1200, ias: 45, stall: true, buffet: 1, ...air })],
+    'c172 grass roll': [eng('c172', 0.3, { propRpm: 1000, groundSpeed: 20, surface: 'grass', brakes: 0.5 })],
+    'c172 rain': [eng('c172', 0.6, { propRpm: 2200, ias: 100, rain: 1, ...air })],
+    'c172 motor+gear': [eng('c172', 0, { e: { running: false }, flapsMoving: true, gearMoving: true })],
+    'c172 warn': [eng('c172', 0.6, { propRpm: 2200, masterWarn: true })],
+    'a320 idle': [eng('a320', 0.2)],
+    'a320 full': [eng('a320', 1, { ias: 140, groundSpeed: 70 })],
+    'a320 full external': [eng('a320', 1, { ias: 140, view: 'external', ...air })],
+    'a320 cruise': [eng('a320', 0.85, { ias: 280, ...air })],
+    'a320 starting': [eng('a320', 0, { e: { running: false, starting: true } })],
+    'a320 reverse': [eng('a320', 0.7, { ias: 110, groundSpeed: 55, reverse: 1, spoilers: 1, brakes: 0.6 })],
+    'a320 all warnings': [eng('a320', 0.9, { ias: 360, stall: true, overspeed: true, masterWarn: true, apDisconnect: true, ...air })],
+    'everything at max': [eng('a320', 1, { ias: 500, groundSpeed: 90, surface: 'grass', rain: 1, stall: true, overspeed: true, masterWarn: true, apDisconnect: true, brakes: 1, spoilers: 1, reverse: 1, buffet: 1, flapsMoving: true, gearMoving: true })],
+  };
+  const out = window.renders = {};
+  const check = (name, r, silent) => {
+    log(name.padEnd(26), 'peak', r.peak.toFixed(3), 'rms', r.db.toFixed(1), 'dB');
+    assert(!r.bad, name + ': NaN in output');
+    assert(r.peak < 1, name + ': clipping');
+    assert(silent ? r.peak < 1e-4 : r.rms > 0.003, name + (silent ? ': not silent' : ': silent'));
+  };
+  await Promise.all(Object.entries(cases).map(async ([name, [state, silent]]) => { out[name] = await render(4, () => state); out[name].silent = silent; }));
+  for (const name in cases) check(name, out[name], out[name].silent);
+  await Promise.all(EVENTS.map(async (e) => { const r = await render(e[0] === 'thunder' ? 12 : 4, null, e); out[e.join(' ')] = r; }));
+  for (const e of EVENTS) {
+    const r = out[e.join(' ')];
+    log(e.join(' ').padEnd(26), 'peak', r.peak.toFixed(3));
+    assert(!r.bad && r.peak < 1 && r.peak > 0.02, e.join(' ') + ': bad level');
+  }
+  // Firing frequency = rpm / 30: energy at 90 Hz for 2700 rpm, not midway between harmonics.
+  const f = out['c172 full'].L;
+  assert(power(f, 90) + power(f, 180) > 20 * (power(f, 73) + power(f, 146)), 'c172 pitch does not follow rpm');
+  assert(out['c172 full'].rms > out['c172 idle'].rms * 1.5, 'c172 full must be louder than idle');
+  assert(out['a320 full'].rms > out['a320 idle'].rms * 1.5, 'a320 full must be louder than idle');
+  // stopAll must silence, setPaused must silence and restore.
+  const ctx = new OfflineAudioContext(1, SR * 4, SR);
+  const audio = createAudio(ctx);
+  const st = cases['a320 all warnings'][0];
+  ctx.suspend(0).then(() => { audio.update(st); audio.event('crash'); ctx.resume(); });
+  ctx.suspend(1).then(() => { audio.stopAll(); ctx.resume(); });
+  ctx.suspend(2).then(() => { audio.update(st); ctx.resume(); });
+  ctx.suspend(3).then(() => { audio.setPaused(true); audio.update(st); ctx.resume(); });
+  const d = (await ctx.startRendering()).getChannelData(0);
+  const pk = (a, b) => d.slice(a * SR, b * SR).reduce((m, v) => Math.max(m, Math.abs(v)), 0);
+  assert(pk(0, 1) > 0.05 && pk(1.6, 2) < 0.002, 'stopAll left sound: ' + pk(1.6, 2));
+  assert(pk(2, 3) > 0.05 && pk(3.8, 4) < 0.002, 'pause left sound: ' + pk(3.8, 4));
+  log('stopAll + pause: ok');
+}
+
+if (auto) {
+  autotest().then(
+    () => { $('log').textContent += '\nAUTOTEST OK'; },
+    (e) => { $('log').textContent += `\nAUTOTEST FAILED: ${e.stack || e}`; });
+}
+</script>
+</html>

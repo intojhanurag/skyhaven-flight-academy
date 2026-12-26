@@ -1,0 +1,43 @@
+/* base.css — shared tokens and primitives. OWNER: lead. Do not edit; override in your own file. */
+@font-face { font-family: "Inter"; font-weight: 100 900; font-display: swap; src: url(/node_modules/@fontsource-variable/inter/files/inter-latin-wght-normal.woff2) format("woff2"); }
+@font-face { font-family: "Barlow Condensed"; font-weight: 500; font-display: swap; src: url(/node_modules/@fontsource/barlow-condensed/files/barlow-condensed-latin-500-normal.woff2) format("woff2"); }
+@font-face { font-family: "Barlow Condensed"; font-weight: 600; font-display: swap; src: url(/node_modules/@fontsource/barlow-condensed/files/barlow-condensed-latin-600-normal.woff2) format("woff2"); }
+@font-face { font-family: "Barlow Condensed"; font-weight: 700; font-display: swap; src: url(/node_modules/@fontsource/barlow-condensed/files/barlow-condensed-latin-700-normal.woff2) format("woff2"); }
+@font-face { font-family: "B612"; font-weight: 400; font-display: swap; src: url(/node_modules/@fontsource/b612/files/b612-latin-400-normal.woff2) format("woff2"); }
+@font-face { font-family: "B612"; font-weight: 700; font-display: swap; src: url(/node_modules/@fontsource/b612/files/b612-latin-700-normal.woff2) format("woff2"); }
+@font-face { font-family: "B612 Mono"; font-weight: 400; font-display: swap; src: url(/node_modules/@fontsource/b612-mono/files/b612-mono-latin-400-normal.woff2) format("woff2"); }
+@font-face { font-family: "B612 Mono"; font-weight: 700; font-display: swap; src: url(/node_modules/@fontsource/b612-mono/files/b612-mono-latin-700-normal.woff2) format("woff2"); }
+:root {
+  /* surfaces */
+  --bg: #070b11; --panel: rgba(10, 15, 22, .72); --panel-solid: #0d141c; --raise: #131c27; --line: rgba(255, 255, 255, .10); --line-strong: rgba(255, 255, 255, .22);
+  /* text */
+  --text: #e8eef4; --dim: #93a1b1; --faint: #5d6b7b;
+  /* flight-deck colour code (same meaning as on a real Airbus display) */
+  --green: #3fe08a;   /* active, engaged, done */
+  --cyan: #62d6ff;    /* selected value, a thing you can set */
+  --amber: #ffb224;   /* caution, and the one action colour */
+  --red: #ff5449;     /* warning, danger */
+  --magenta: #ff6ad5; /* guidance, the path to follow */
+  --accent: var(--amber);
+  /* type */
+  --display: "Barlow Condensed", "Arial Narrow", sans-serif;
+  --sans: "Inter", -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  --mono: "B612 Mono", "Roboto Mono", Menlo, Consolas, monospace;
+  /* shape and motion */
+  --r1: 6px; --r2: 10px; --r3: 16px;
+  --ease: cubic-bezier(.2, .8, .2, 1); --fast: 140ms; --med: 260ms; --slow: 520ms;
+  --shadow: 0 18px 50px -18px rgba(0, 0, 0, .7);
+  --panelH: 38vh;
+  /* overlay tokens from the design spec (.work/design/spec.md) */
+  --deck-secondary: #bbcad6; --deck-ink: #07121e; --deck-glass: rgba(8, 19, 31, .87);
+  --deck-edge: clamp(48px, 5vw, 96px); --deck-content: clamp(104px, 8.05556vw, 152px);
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font: 14px/1.45 var(--sans); overflow: hidden; -webkit-font-smoothing: antialiased; }
+button { font: inherit; color: inherit; cursor: pointer; }
+kbd { font: 700 11px var(--mono); background: #1c2632; border: 1px solid #3a4a5c; border-bottom-width: 2px; border-radius: 4px; padding: 1px 5px; color: #fff; white-space: nowrap; }
+.box { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; backdrop-filter: blur(10px) saturate(1.2); -webkit-backdrop-filter: blur(10px) saturate(1.2); }
+.btn { background: var(--accent); color: #111; border: 0; border-radius: 6px; padding: 10px 20px; font-weight: 700; }
+.btn:hover { filter: brightness(1.1); } .btn.ghost { background: #17212c; color: var(--text); border: 1px solid var(--line); font-weight: 500; }
+.row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin: 14px 0; }
+:focus-visible { outline: 2px solid var(--cyan); outline-offset: 2px; }

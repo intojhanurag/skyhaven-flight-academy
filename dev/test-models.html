@@ -1,0 +1,113 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>test-models</title>
+<style>html,body{margin:0;overflow:hidden;background:#8dbbe6}</style>
+<script type="importmap">{"imports":{"three":"/node_modules/three/build/three.module.js","three/addons/":"/node_modules/three/examples/jsm/"}}</script>
+</head><body><script type="module">
+// Model viewer + self-check for src/models.js.
+// ?type=c172|a320 &view=side|left|front|rear|top|below|f34|r34|low34|cockpit &low=1 &night=1
+// &el= &ail= &rud= &flaps= &gear= &sp= &rev= &n= &rpm= &steer= &comp= &lights=all &fire=1 &smoke=1 &t=
+// &cam=x,y,z &look=x,y,z &fov= &yaw= &pitch= (cockpit) &anim=1 (live loop)
+import * as THREE from 'three';
+import { createAircraftModel, aircraftReady } from '/src/models.js';
+import { AIRCRAFT, bodyToThree } from '/src/aircraft-data.js';
+
+const q = new URLSearchParams(location.search);
+const num = (k, d) => (q.has(k) ? parseFloat(q.get(k)) : d);
+const vec = (k) => q.has(k) && new THREE.Vector3(...q.get(k).split(',').map(Number));
+const type = q.get('type') || 'c172', A = AIRCRAFT[type], night = q.has('night'), view = q.get('view') || 'f34';
+
+const renderer = new THREE.WebGLRenderer({ antialias: true, logarithmicDepthBuffer: true, preserveDrawingBuffer: true });
+renderer.setSize(innerWidth, innerHeight);
+document.body.appendChild(renderer.domElement);
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(night ? 0x05070c : 0x8dbbe6);
+scene.add(new THREE.HemisphereLight(0xcfe3ff, 0x6b6a5c, night ? 0.06 : 1.1));
+const sun = new THREE.DirectionalLight(0xffffff, night ? 0.05 : 2.6);
+sun.position.set(30, 60, -25);
+scene.add(sun);
+const ground = new THREE.Mesh(new THREE.PlaneGeometry(600, 600).rotateX(-Math.PI / 2), new THREE.MeshStandardMaterial({ color: 0x5f6b5a, roughness: 1 }));
+ground.position.y = -A.cgHeight;
+if (view !== 'below') scene.add(ground);
+const grid = new THREE.GridHelper(600, 120, 0x39423a, 0x4b5648);
+grid.position.y = -A.cgHeight + 0.005;
+if (view !== 'below') scene.add(grid);
+
+if (!q.has('noglb')) await aircraftReady(type);          // ?noglb=1 checks the stand-in model
+const model = createAircraftModel(type, { lowDetail: q.has('low'), reg: q.get('reg') || undefined,
+  livery: q.has('primary') ? { primary: '#' + q.get('primary'), accent: '#' + (q.get('accent') || 'ffffff') } : undefined });
+scene.add(model);
+
+const d0 = A.gear.staticDefl, comp = num('comp', d0);
+const eng = { n: num('n', 0), running: num('n', 0) > 0, fire: q.has('fire'), smoke: q.has('smoke') };
+const all = q.get('lights') === 'all';
+const s = {
+  elevator: num('el', 0), aileron: num('ail', 0), rudder: num('rud', 0), flaps: num('flaps', 0), gear: num('gear', 1),
+  gearComp: [comp, comp, comp], steer: num('steer', 0), wheelRot: num('wrot', 0), spoilers: num('sp', 0), reverse: num('rev', 0),
+  engines: [eng, { ...eng, fire: false, smoke: false }], propAngle: num('pa', 0.6), propRpm: num('rpm', 0),
+  lights: { beacon: all, nav: all, strobe: all, landing: all, taxi: all, cabin: all }, time: num('t', 0.05), night,
+};
+model.userData.update(s, 0.016);
+
+const meshBox = () => { const b = new THREE.Box3(); model.updateMatrixWorld(true); model.traverse((o) => { if (o.isMesh && o.visible && !o.material.transparent) b.expandByObject(o, true); }); return b; };
+const box = meshBox(), size = box.getSize(new THREE.Vector3()), mid = box.getCenter(new THREE.Vector3());
+const R = Math.max(size.x, size.z);
+const camera = new THREE.PerspectiveCamera(num('fov', 32), innerWidth / innerHeight, 0.1, 5000);
+const P = {
+  side: [1.5 * R, 0.02 * R, mid.z], left: [-1.5 * R, 0.02 * R, mid.z], front: [0, 0.08 * R, mid.z - 1.6 * R], rear: [0, 0.08 * R, mid.z + 1.6 * R],
+  top: [0, 1.8 * R, mid.z], below: [0, -1.8 * R, mid.z], f34: [0.75 * R, 0.3 * R, mid.z - 0.9 * R], r34: [0.75 * R, 0.3 * R, mid.z + 0.9 * R],
+  low34: [0.6 * R, -A.cgHeight + 0.06 * R, mid.z - 0.75 * R],
+};
+if (view === 'cockpit') {
+  model.userData.setCockpitView(true);
+  camera.fov = num('fov', 75); camera.updateProjectionMatrix();
+  camera.position.copy(model.userData.eye);
+  camera.rotation.set(num('pitch', 0) * Math.PI / 180, -num('yaw', 0) * Math.PI / 180, 0, 'YXZ');
+} else {
+  camera.position.set(...(P[view] || P.f34));
+  if (view === 'top' || view === 'below') camera.up.set(0, 0, -1);
+  camera.lookAt(0, mid.y, mid.z);
+}
+if (vec('cam')) { camera.position.copy(vec('cam')); camera.lookAt(vec('look') || new THREE.Vector3()); }
+
+// ---- self-check: numbers the physics depends on
+let meshes = 0, sprites = 0, tris = 0, lights = 0;
+model.traverse((o) => {
+  if (o.isMesh) { meshes++; tris += (o.geometry.index ? o.geometry.index.count : o.geometry.attributes.position.count) / 3; }
+  if (o.isSprite) sprites++;
+  if (o.isLight) lights++;
+});
+model.userData.update({ ...s, gear: 1, gearComp: [0, 0, 0] }, 0);
+model.updateMatrixWorld(true);
+const full = meshBox();
+const r3 = (v) => Math.round(v * 1000) / 1000;
+const errs = [];
+const near = (name, got, want, tol) => { if (Math.abs(got - want) > tol) errs.push(`${name}: got ${r3(got)} want ${r3(want)}`); };
+near('wheel bottom y (lowest point, struts extended)', full.min.y, -A.gear.nose[2], 0.01);
+near('span', full.max.x - full.min.x, A.dims.span, 0.15);
+near('length', full.max.z - full.min.z, A.dims.length, 0.15);
+near('height above ground', full.max.y + A.cgHeight, type === 'c172' && !q.has('low') && !q.has('noglb') ? 2.33 : A.dims.height, 0.1);       // 2.72 is the book figure with the nose strut pressed down
+near('nose z', full.min.z, -(type === 'c172' ? 2.2 : 16.57), 0.05);
+if (q.has('dbg')) model.traverse((o) => { if (o.isMesh) { const b = new THREE.Box3().setFromObject(o); console.log('CHECK DBG', o.name || o.parent.name, o.geometry.attributes.position.count, b.min.toArray().map(r3).join(','), b.max.toArray().map(r3).join(',')); } });
+model.userData.update(s, 0);
+console.log('STATS ' + JSON.stringify({ type, low: q.has('low'), meshes, sprites, lights, tris: Math.round(tris),
+  bbox: { min: full.min.toArray().map(r3), max: full.max.toArray().map(r3) }, eye: model.userData.eye.toArray().map(r3) }));
+console.log(errs.length ? 'CHECK FAIL ' + errs.join(' | ') : 'CHECK OK');
+for (const c of A.contact) {
+  const m = new THREE.Mesh(new THREE.SphereGeometry(type === 'c172' ? 0.04 : 0.12, 8, 6), new THREE.MeshBasicMaterial({ color: 0xff00ff }));
+  m.position.set(...bodyToThree(c.p));
+  if (q.has('contacts')) scene.add(m);
+}
+
+let time = s.time;
+const frame = () => {
+  if (q.has('anim')) {
+    time += 0.016;
+    Object.assign(s, { time, propAngle: s.propAngle + s.propRpm * 0.1047 * 0.016, wheelRot: s.wheelRot + num('roll', 0) * 0.016 });
+    if (q.get('anim') === 'cycle') Object.assign(s, { gear: 0.5 + 0.5 * Math.cos(time * 0.5), flaps: 0.5 - 0.5 * Math.cos(time * 0.4), aileron: Math.sin(time), elevator: Math.sin(time * 1.3), rudder: Math.sin(time * 0.7), spoilers: Math.max(0, Math.sin(time * 0.6)) });
+    model.userData.update(s, 0.016);
+    requestAnimationFrame(frame);
+  }
+  renderer.render(scene, camera);
+};
+frame();
+</script></body></html>

@@ -1,0 +1,373 @@
+/* hud.css — the loading screen, the scene fades and everything on screen during a flight.
+   Look and geometry: the approved design target (.work/design/spec.md, "Flight deck", and mock/mock.css).
+   Layout: 24 px screen edge. Left column = checklist (when open), instructor, key primer, chat.
+   Right column = overhead panel (when open), tower radio, toasts. Top centre = view and pause keys.
+   Low left = control positions. Low right = autopilot unit (cockpit) or bottom centre = flight strip (external).
+   Colour code: green done/engaged, cyan selected value or key to press, amber caution, red warning,
+   magenta guidance (what the lesson wants now). */
+:root {
+  --e: 24px;                               /* screen edge */
+  --ph: max(var(--panelH), 240px);         /* real height of the instrument panel */
+  --ih: 124px;                             /* height of the control-position widget */
+  --sec: var(--deck-secondary);            /* secondary text */
+  --hair: #ffffff29;
+  --lb: calc(var(--e) + var(--ih) + 16px); /* bottom of the left column: above the control positions */
+  --rb: calc(var(--e) + 74px + 16px);      /* bottom of the right column: above the flight strip */
+  --i-check: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.65' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 12l5 5L20 6'/%3E%3C/svg%3E");
+  --i-warn: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.65' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2 20 12 3l10 17ZM12 9v5m0 3v.1'/%3E%3C/svg%3E");
+}
+body.cockpit { --lb: calc(var(--ph) + 20px + var(--ih) + 16px); --rb: calc(var(--ph) + 20px + 74px + 16px); }
+
+/* ------------------------------------------------------------------ scene, panel, full-screen effects */
+#gl { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+html[data-fx="down"] #gl { filter: saturate(.25) brightness(.78); transition: filter 1.6s ease-out; }
+#panel { position: fixed; left: 0; right: 0; bottom: 0; width: 100%; height: var(--ph); display: none; background: #06090d; }
+body.cockpit #panel { display: block; }
+/* the top lip of the instrument panel: 6 px graphite, then a 5 px recessed edge */
+#lip { display: none; left: 0; right: 0; bottom: calc(var(--ph) - 5px); height: 11px; background: linear-gradient(#283443 6px, #070b11 0); }
+body.cockpit #lip { display: block; }
+#fade { position: fixed; inset: 0; z-index: 3; background: var(--deck-ink); opacity: 0; pointer-events: none; }
+#vignette { position: fixed; inset: 0; z-index: 4; pointer-events: none; background: radial-gradient(circle at 50% 45%, #0000 0%, #000 70%); opacity: 0; }
+#flash { position: fixed; inset: 0; z-index: 4; pointer-events: none; background: #fff; opacity: 0; transition: opacity .6s; }
+html[data-fx="down"] #vignette { opacity: .55 !important; transition: opacity 1.6s ease-out; }
+
+/* ------------------------------------------------------------------ shared HUD parts */
+.ui { position: fixed; z-index: 5; pointer-events: none; font-variant-numeric: tabular-nums; color: #fff; }
+body.idle .ui { display: none !important; }
+.ui > * { pointer-events: auto; }
+.ui { animation: hudin 200ms ease-out; }   /* the start of a flight */
+@keyframes hudin { from { opacity: 0; } }
+.ui p, .ui ul, .ui h3, .ui h6 { margin: 0; padding: 0; }
+.ui ul { list-style: none; }
+.glass { background: var(--deck-glass); border: 1px solid var(--hair); border-radius: 6px; box-shadow: 0 8px 20px #01081136, inset 0 1px #ffffff28; backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); }
+.ui button { display: inline-flex; align-items: center; justify-content: center; gap: 12px; padding: 0; border: 0; border-radius: 4px; background: none; font: 600 18px/1 var(--display); letter-spacing: .055em; text-transform: uppercase; color: inherit; -webkit-tap-highlight-color: transparent; }
+.ui button:focus-visible, .ui input:focus-visible { outline: 3px solid var(--cyan); outline-offset: 4px; }
+.ui .mono, .ui kbd { font: 400 14px/1.25 var(--mono); letter-spacing: 0; text-transform: none; }
+/* key names are keycaps; cyan = the key to press now */
+.ui kbd { display: inline-grid; place-items: center; min-width: 28px; padding: 3px 8px; border: 1px solid #ffffff80; border-radius: 4px; background: #112030ab; box-shadow: 0 2px #ffffff70; font-weight: 700; color: #fff; white-space: nowrap; }
+#coachHint kbd, #radioPrompt kbd { border-color: var(--cyan); color: var(--cyan); box-shadow: 0 2px #62d6ff88; }
+.glyph { display: block; flex: none; width: 22px; height: 22px; }
+/* card caption: icon, name, value on the right */
+.cap { display: flex; align-items: center; gap: 12px; font: 600 16px/1.2 var(--display); letter-spacing: .12em; text-transform: uppercase; color: #fff; }
+.cap > .glyph { color: var(--cyan); }
+.cap > .mono:last-child, .cap > button:first-of-type { margin-left: auto; }
+.cap button, #apbar button { min-width: 36px; min-height: 36px; padding: 0 8px; border: 1px solid #fff3; background: #11212e; box-shadow: 0 2px #02090e; font: 700 14px/1 var(--mono); transition: background-color var(--fast) ease-out, transform 80ms ease-out; }
+.cap button:active, #apbar button:active, .sw:active { transform: translateY(1px); }
+/* step row: green = done, magenta = now */
+.progress { display: flex; gap: 4px; margin-top: 12px; }
+.progress:empty { display: none; }
+.progress i { flex: 1; height: 4px; background: #ffffff36; transition: background-color var(--med) ease-out; }
+.progress .done { background: var(--green); }
+.progress .now { background: var(--magenta); }
+/* "speaking" mark: three bars, only while a voice talks */
+.spk { display: none; align-items: center; gap: 2px; height: 12px; }
+.speaking .spk { display: flex; }
+.spk i { width: 2px; height: 12px; background: var(--green); transform: scaleY(.3); animation: spk .8s ease-in-out infinite; }
+.spk i:nth-child(2) { animation-delay: -.5s; } .spk i:nth-child(3) { animation-delay: -.25s; }
+@keyframes spk { 50% { transform: scaleY(1); } }
+/* list rows with a box that becomes a green tick (checklist, emergency tasks) */
+#clItems li, #coachTasks li { position: relative; padding-left: 30px; }
+#clItems li::before, #coachTasks li::before { content: ""; position: absolute; left: 3px; top: 50%; width: 16px; height: 16px; margin-top: -8px; border: 1px solid #fff7; }
+#clItems li.ok::before, #coachTasks li.ok::before { left: 0; width: 22px; height: 22px; margin-top: -11px; border: 0; background: var(--green); -webkit-mask: var(--i-check) center / contain no-repeat; mask: var(--i-check) center / contain no-repeat; }
+#clItems li.ok, #coachTasks li.ok { color: var(--green); }
+#clItems li.cur::before { border-color: var(--magenta); }
+#coachTasks li.bad::before { border-color: var(--red); }
+#coachTasks li.cur { color: #fff; font-weight: 600; }
+#coachTasks li.cur::before { border-color: var(--magenta); }
+#clItems, #swBody { overflow: auto; scrollbar-width: thin; scrollbar-color: #fff3 transparent; }
+
+/* ------------------------------------------------------------------ top centre: view, pause, state */
+#status { left: 50%; top: var(--e); transform: translateX(-50%); display: flex; align-items: center; gap: 20px; padding: 8px 16px; white-space: nowrap; }
+#status button, .chip { position: relative; font: 600 14px/1.2 var(--display); letter-spacing: .12em; text-transform: uppercase; transition: color var(--fast) ease-out; }
+#status button::before { content: ""; position: absolute; inset: -9px -10px; }
+#status #keysBtn::before { inset: -10px; }   /* no keycap in this one: 10 px more makes 37 px */
+#keysBtn, .chip { color: var(--sec); }
+#keysBtn::after, .chip::after { content: ""; position: absolute; left: -10px; top: -4px; bottom: -4px; border-left: 1px solid #ffffff42; }
+.chip[hidden] { display: none; }
+.chip.amber { color: var(--amber); }
+.chip.green { color: var(--green); }
+
+/* ------------------------------------------------------------------ left column: checklist, instructor, key primer, chat */
+#left { left: var(--e); top: var(--e); bottom: var(--lb); width: 360px; display: flex; flex-direction: column; align-items: flex-start; gap: 16px; }
+#coach { flex: 0 1 auto; min-height: 0; display: flex; flex-direction: column; width: 344px; padding: 16px 20px; }
+#coach > * { flex: none; }
+#coach.alert #coachStep { color: var(--red); }
+#coachHead { margin: 20px 0 12px; font: 700 30px/.98 var(--display); letter-spacing: -.012em; text-transform: uppercase; text-wrap: balance; }
+#coachHint { font: 500 16px/1.75 var(--sans); text-wrap: pretty; }
+#coachHint kbd { margin: 0 2px; padding: 2px 8px; font-size: 16px; }
+#coachHead:empty + #coachHint { margin-top: 16px; }
+/* the words of the voice: closed until the player asks (K). A long one scrolls inside the card. */
+#coachText { flex: 0 1 auto; min-height: 40px; overflow: auto; scrollbar-width: thin; scrollbar-color: #fff3 transparent; margin-top: 4px; font: 400 14px/1.45 var(--sans); color: var(--sec); text-wrap: pretty; }
+.ui #coachMore { align-self: flex-start; gap: 8px; min-height: 36px; margin: 8px 0 -8px; font-size: 13px; letter-spacing: .12em; color: var(--sec); transition: color var(--fast) ease-out; }
+.ui #coachMore[hidden] { display: none; }
+#coachMore kbd { min-width: 22px; padding: 1px 5px; font-size: 12px; }
+#coachMore[aria-expanded="true"] { color: var(--cyan); }
+#coachHead:empty, #coachText:empty, #coachHint:empty, #coachTasks:empty { display: none; }
+#coachTasks { flex: 0 1 auto; min-height: 36px; overflow: auto; scrollbar-width: thin; scrollbar-color: #fff3 transparent; margin-top: 12px; font: 400 14px/1.35 var(--sans); }
+#coachTasks li { padding-top: 7px; padding-bottom: 7px; border-top: 1px solid var(--line); }
+#coachBtn { display: none; width: 100%; min-height: 40px; margin-top: 16px; border: 1px solid #ffffff66; background: #0d1c2b88; font-size: 16px; transition: background-color var(--fast) ease-out; }
+
+#primer { width: 344px; padding: 12px; font: 500 14px/1.25 var(--sans); opacity: 0; visibility: hidden; transform: translateY(-4px); transition: opacity 140ms ease-out, transform 140ms ease-out, visibility 0s 140ms; }
+#primer.on { opacity: 1; visibility: visible; transform: none; transition: opacity 200ms ease-out, transform 200ms var(--ease); }
+#primer:not(.on) { display: none; transition: opacity 140ms ease-out, transform 140ms ease-out, display 140ms allow-discrete; }   /* hidden: the card gets its room */
+@starting-style { #primer.on { opacity: 0; transform: translateY(-4px); } }
+#primer > div, #primer span { display: flex; align-items: center; }
+#primer > div { justify-content: space-between; }
+#primer span { gap: 4px; }
+#primer kbd { min-width: 23px; padding: 2px 4px; }
+#primer kbd:last-of-type { margin-right: 4px; }
+#primer .more { display: none; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); }
+#primer.all .more { display: flex; }
+
+#checklist { display: none; flex: 0 1 auto; flex-direction: column; width: 360px; min-height: 136px; padding: 16px 20px; }
+#checklist.open { display: flex; }
+#clCount { color: var(--sec); }
+#checklist.next #clName::before { content: "Next checklist"; display: block; margin-bottom: 2px; font-size: 13px; color: var(--sec); }
+.cap button:disabled { opacity: .46; cursor: default; }
+#clItems { min-height: 0; margin: 4px -12px -8px 0; padding-right: 12px; scroll-snap-type: y proximity; }
+#clItems li { scroll-snap-align: start; display: flex; align-items: center; gap: 12px; min-height: 44px; padding-top: 6px; padding-bottom: 6px; border-bottom: 1px solid var(--line); font: 400 14px/1.3 var(--mono); }
+#clItems li:last-child { border: 0; }
+#clItems .r { margin-left: auto; text-align: right; }
+/* checklist open: the instructor becomes a short cue under it, the primer goes */
+#left:has(#checklist.open) #coach { padding: 12px 20px; }
+#left:has(#checklist.open) :is(#coach .cap, #coachProg, #coachText, #coachMore, #coachTasks li:not(.cur), #primer) { display: none; }
+#left:has(#checklist.open) #coachHead { margin: 0 0 4px; font-size: 20px; }
+#left:has(#checklist.open) #coachHint { margin: 0; font-size: 14px; }
+#left:has(#checklist.open) #coachTasks:first-of-type { margin-top: 4px; }
+
+#chat { display: none; flex: none; width: 312px; margin-top: auto; padding: 16px; font: 500 14px/1.5 var(--sans); }
+#chat.on { display: block; }
+#chatLog:empty::before { content: "No messages"; color: var(--sec); }
+#chatLog b { margin-right: 8px; font-weight: 600; color: var(--cyan); }
+#chat label { display: flex; align-items: center; gap: 8px; margin-top: 12px; }
+#chatInput { flex: 1; min-width: 0; height: 36px; padding: 0 10px; border: 1px solid #fff3; border-radius: 4px; background: #030b10; font: 500 14px var(--sans); color: #fff; }
+#chatInput::placeholder { color: var(--sec); }
+
+/* ------------------------------------------------------------------ right column: overhead panel, tower radio, toasts */
+#right { right: var(--e); top: var(--e); bottom: var(--rb); width: 376px; display: flex; flex-direction: column; align-items: flex-end; gap: 12px; }
+#radio { flex: none; width: 376px; padding: 16px 20px; }
+#xpdr.emer { font-weight: 700; color: var(--red); }
+#radioLog { display: flex; flex-direction: column; justify-content: flex-end; max-height: 105px; overflow: hidden; margin-top: 12px; font: 400 14px/1.5 var(--mono); color: var(--sec); }
+#radioLog:has(div:nth-child(3)) { -webkit-mask-image: linear-gradient(#0000, #000 24px); mask-image: linear-gradient(#0000, #000 24px); }
+#radioLog:empty::before { content: "Monitoring frequency"; }
+#radioLog div { flex: none; animation: rin 200ms var(--ease); }
+#radioLog div + div { margin-top: 6px; }
+#radioLog div:last-child { color: #fff; }
+#radioLog b { font-weight: 400; }
+#radioLog b::after { content: " · "; }
+#radioLog .radio b { color: var(--cyan); }
+#radioLog .gpws b { color: var(--amber); }
+@keyframes rin { from { opacity: 0; transform: translateY(8px); } }
+/* the pending call: press Enter to say it */
+#radioPrompt { display: flex; align-items: center; gap: 12px; margin-top: 16px; padding-top: 12px; border-top: 1px solid #ffffff42; font: 400 13px/1.4 var(--mono); }
+#radioPrompt:empty { display: none; }
+#radioPrompt kbd { padding: 5px 10px; font-size: 15px; }
+#radioPrompt.waiting { color: var(--sec); }
+/* overhead open: the panel takes the column. The last clearance and the next call go to a strip under the view keys (#strip). */
+#right:has(#switches.open) #radio { display: none; }
+#strip { display: none; left: 50%; top: calc(var(--e) + 52px); transform: translateX(-50%); width: max-content; max-width: min(480px, 100vw - 800px); padding: 8px 16px; font: 400 14px/20px var(--mono); }
+#strip.on { display: block; }
+#stripPrompt { display: flex; align-items: center; gap: 12px; }
+#stripPrompt:empty { display: none; }
+#stripText:not(:empty) + #stripPrompt { margin-top: 4px; }
+#stripPrompt kbd { padding: 1px 8px; border-color: var(--cyan); color: var(--cyan); box-shadow: 0 2px #62d6ff88; }
+
+#toasts { display: flex; flex-direction: column; gap: 12px; pointer-events: none; }
+/* overhead open: messages leave the column (they must not press the switches together) and go under the warning line */
+#right:has(#switches.open) #toasts { position: fixed; left: 50%; top: calc(max(16vh, 144px) + 62px); transform: translateX(-50%); width: max-content; max-width: 360px; align-items: center; }
+body:has(#banner:not([class=""]) small) #right:has(#switches.open) #toasts { top: calc(max(16vh, 144px) + 86px); }
+.toast { display: flex; align-items: center; gap: 12px; padding: 10px 16px; font: 400 14px/1.5 var(--mono); animation: rin 160ms ease-out; transition: opacity 140ms ease-in; }
+.toast.out { opacity: 0; }
+.toast::before { content: ""; flex: none; width: 22px; height: 22px; background: var(--amber); -webkit-mask: var(--i-warn) center / contain no-repeat; mask: var(--i-warn) center / contain no-repeat; }
+.toast.good::before { background: var(--green); -webkit-mask-image: var(--i-check); mask-image: var(--i-check); }
+.toast.bad::before { background: var(--red); }
+.toast b { margin-left: auto; font-weight: 700; color: var(--amber); }
+.toast.bad b { color: var(--red); }
+
+/* overhead panel: tabs, then rocker switches (rocker, name, state) */
+#switches { display: none; flex: 0 1 auto; flex-direction: column; width: 368px; min-height: 0; padding: 16px 20px; }
+#switches.open { display: flex; }
+#swClose kbd { min-width: 24px; padding: 1px 6px; }
+.tabs { flex: none; display: flex; gap: 24px; height: 40px; margin: 8px 0 16px; border-bottom: 1px solid #fff4; }
+.tabs button { position: relative; height: 100%; color: #e5edf5; transition: color var(--fast) ease-out; }
+.tabs button.sel { color: var(--cyan); }
+.tabs button.sel::after { content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 3px; background: currentColor; }
+.tabs button.want::before { content: ""; position: absolute; right: -10px; top: 9px; width: 6px; height: 6px; border-radius: 50%; background: var(--magenta); }   /* the lesson wants a switch on this tab */
+#swBody.more { -webkit-mask-image: linear-gradient(#000 calc(100% - 32px), #0000); mask-image: linear-gradient(#000 calc(100% - 32px), #0000); }   /* more switches below */
+#swBody { flex: 0 1 auto; min-height: 92px; margin-right: -12px; padding-right: 12px; }
+.swgrid { display: none; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.swgrid.sel { display: grid; }
+.swgrid:has(> :nth-child(5)) { grid-template-columns: repeat(4, 1fr); gap: 6px; }   /* a long group: four in a row, so that it fits above the autopilot bar */
+.swgrid:has(> :nth-child(5)) .sw { font-size: 12px; letter-spacing: 0; white-space: nowrap; }
+.swgrid h6 { grid-column: 1 / -1; margin-top: 4px; padding-top: 12px; border-top: 1px solid #98403e; font: 600 12px/1 var(--display); letter-spacing: .12em; text-transform: uppercase; color: var(--red); }
+.ui .sw { position: relative; flex-direction: column; justify-content: flex-start; gap: 6px; padding: 8px 2px; border: 1px solid #fff3; background: #192936; font: 600 15px/1.2 var(--display); text-align: center; transition: background-color var(--fast) ease-out, transform 80ms ease-out; }
+.sw i { flex: none; width: 32px; height: 36px; border: 3px solid #060d14; border-radius: 4px; background: linear-gradient(#263543, #455662 52%, #b3bbc2 53%, #617584 62%, #334757); box-shadow: 0 2px #fff3; }
+.sw.on i { transform: rotate(180deg); box-shadow: 0 -2px var(--green); }
+.sw .lamp { margin-top: auto; font: 400 12px/1.25 var(--mono); letter-spacing: 0; color: #fff; }
+.sw .lamp.on { color: var(--green); }
+.sw .lamp.sel { color: var(--cyan); }
+.sw .lamp.trans, .sw .lamp.fault, .sw.danger .lamp.on { color: var(--amber); }
+.sw .lamp.alert { padding: 0 6px; border-radius: 2px; background: #a21914; font-weight: 700; color: #fff; }
+/* guarded switches (fire, agent, oxygen): red, in their own section */
+.sw.danger { border-color: #98403e; color: var(--red); }
+.sw.danger i { background: linear-gradient(#3a1716, #6b2b28 52%, #e08079 53%, #96403b 62%, #4d1f1d); }
+.sw.danger.on i { box-shadow: 0 -2px var(--amber); }
+/* the switch the lesson wants now */
+.sw.hi { border-color: var(--magenta); }
+.sw.hi::after { content: ""; position: absolute; inset: -1px; border: 2px solid var(--magenta); border-radius: 4px; pointer-events: none; animation: hi 1s ease-in-out infinite; }
+@keyframes hi { 50% { opacity: .2; } }
+/* hover help: a note beside the panel, it takes no room from the switches */
+#switches { position: relative; }
+#swTip { display: none; position: absolute; right: calc(100% + 12px); bottom: -16px; width: 264px; padding: 12px 16px; border: 1px solid var(--hair); border-radius: 6px; background: var(--deck-glass); box-shadow: 0 8px 20px #01081136, inset 0 1px #ffffff28; backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); font: 500 14px/1.45 var(--sans); text-wrap: pretty; pointer-events: none; }
+#switches:has(.sw:hover) #swTip { display: block; }
+
+/* ------------------------------------------------------------------ warning, caution, information */
+#alert { left: 0; right: 0; top: 16vh; z-index: 7; display: flex; justify-content: center; padding: 0 var(--e); }
+body:has(#strip.on) #alert { top: max(16vh, 144px); }   /* below the strip */
+#banner { display: none; grid-template-columns: auto auto; align-items: center; justify-content: center; column-gap: 12px; max-width: max(480px, 100vw - 880px); padding: 10px 24px; border: 1px solid var(--hair); border-radius: 6px; box-shadow: 0 8px 20px #01081136, inset 0 1px #ffffff28; font: 700 26px/1.25 var(--mono); text-align: center; pointer-events: none; }
+#banner.warn, #banner.caution, #banner.info { display: grid; animation: bin 160ms ease-out; }
+#banner small { grid-column: 1 / -1; margin-top: 2px; font: 500 16px/1.4 var(--sans); }
+#banner::before { content: ""; flex: none; width: 24px; height: 24px; background: currentColor; -webkit-mask: var(--i-warn) center / contain no-repeat; mask: var(--i-warn) center / contain no-repeat; }
+#banner.warn { background: #a21914; }
+#banner.caution { background: #36220a; border-color: currentColor; color: var(--amber); }
+#banner.info { padding: 10px 20px; background: var(--deck-glass); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); font: 500 16px/1.4 var(--sans); }
+#banner.info { grid-template-columns: auto; }
+#banner.info::before { display: none; }
+#banner.info small { font-size: 14px; color: var(--sec); }
+@keyframes bin { from { opacity: 0; transform: translateY(-8px); } }
+
+/* ------------------------------------------------------------------ centre: the end of a flight */
+#moment { left: 50%; top: 27vh; transform: translateX(-50%); z-index: 6; display: none; flex-direction: column; align-items: center; width: min(820px, 84vw); text-align: center; text-shadow: 0 2px 24px #000c, 0 0 2px #0008; }
+#moment.on { display: flex; }
+#moment > * { pointer-events: none; }
+#moment i { width: 96px; height: 4px; background: var(--green); animation: momline .5s var(--ease) both; }
+#moment b { margin-top: 20px; font: 700 clamp(48px, 4.4vw, 80px)/.98 var(--display); letter-spacing: -.012em; text-transform: uppercase; animation: mom .3s ease-out both; }
+#moment span { margin-top: 16px; max-width: 560px; font: 500 18px/1.5 var(--sans); color: #e2ebf2; text-wrap: balance; animation: mom .3s .08s ease-out both; }
+#moment span:empty { display: none; }
+#moment.bad i { background: var(--red); } #moment.caution i { background: var(--amber); }
+@keyframes mom { from { opacity: 0; transform: translateY(8px); } }
+@keyframes momline { from { transform: scaleX(0); } }
+
+/* ------------------------------------------------------------------ bottom: flight strip (external views) */
+#hud { display: none; left: 50%; bottom: var(--e); transform: translateX(-50%); align-items: center; padding: 12px 0; text-align: center; white-space: nowrap; }
+body.external #hud { display: flex; }
+#hud > div { padding: 0 20px; border-left: 1px solid #fff3; }
+#hud > div:first-child { border: 0; }
+#hud small { display: block; font: 600 13px/1.2 var(--display); letter-spacing: .12em; text-transform: uppercase; color: var(--sec); }
+#hud b { display: block; min-width: 3ch; font: 700 23px/1.25 var(--mono); }
+#hAlt, #hVs { min-width: 6ch; } #hHdg, #hPwr, #hFlap, #hBrk { min-width: 4ch; }
+#hud .warn b { color: var(--red); } #hud .caution b { color: var(--amber); }
+
+/* control positions */
+#inputs { left: var(--e); bottom: var(--e); display: flex; align-items: flex-end; gap: 14px; padding: 12px; font: 600 12px/1.2 var(--display); letter-spacing: .08em; text-transform: uppercase; text-align: center; color: var(--sec); }
+body.cockpit #inputs, #apbar { bottom: calc(var(--ph) + 20px); }
+#inputs > * { pointer-events: none; }
+#yoke, #rud, .track { position: relative; border: 1px solid #fff5; background: #0004; }
+#yoke { width: 64px; height: 64px; background: linear-gradient(90deg, #0000 49%, #fff5 49% 51%, #0000 51%), linear-gradient(#0000 49%, #fff5 49% 51%, #0000 51%), #0004; }
+#yokeDot, #rudDot { position: absolute; left: 50%; top: 50%; width: 8px; height: 8px; margin: -4px; border-radius: 50%; background: var(--cyan); }
+#yokeDot { transform: translate(calc(var(--x, 0) * 27px), calc(var(--y, 0) * 27px)); }
+#rud { height: 6px; margin: 6px 0 8px; }
+#rudDot { transform: translateX(calc(var(--x, 0) * 27px)); }
+#inputs.auto #yokeDot, #inputs.auto #rudDot { background: var(--green); }   /* the autopilot (or the captain) moves them */
+.track { width: 12px; height: 76px; margin: 0 auto 8px; overflow: hidden; }
+.track i { position: absolute; inset: 0; background: var(--green); transform-origin: 50% 100%; transform: scaleY(0); }
+#revFill { background: var(--amber); transform-origin: 50% 0; }   /* reverse thrust: from the top down */
+
+/* autopilot: flight control unit */
+#apbar { display: none; right: var(--e); align-items: center; gap: 6px; padding: 8px; background: linear-gradient(#283743, #0c151f); backdrop-filter: none; -webkit-backdrop-filter: none; white-space: nowrap; }
+body.cockpit #apbar { display: flex; }
+#apbar > div { display: grid; grid-template-columns: 36px 68px 36px; align-items: center; text-align: center; }
+#apbar small { grid-column: 1 / 4; margin-bottom: 4px; font: 600 12px/1.2 var(--display); letter-spacing: .12em; color: var(--sec); }
+#apbar b { background: #030b10; font: 700 18px/36px var(--mono); color: var(--cyan); }
+#apbar .on { border-color: var(--green); color: var(--green); }
+#apbar .armed { border-color: currentColor; color: var(--cyan); }
+
+/* ------------------------------------------------------------------ loading screen */
+#loading { position: fixed; inset: 0; z-index: 50; color: #fff; background: linear-gradient(90deg, #040e1af5, #071523ce 26%, #06132299 40%, #0000 61%), linear-gradient(#04111df7, #07162582 12%, #0000 30%, #0000 65%, #030b14f0); transition: opacity 400ms ease-out, visibility 0s 400ms; }
+#loading::before { content: ""; position: absolute; inset: 0; background: var(--deck-ink); transition: opacity 500ms ease-out; }   /* ink until the first picture is there */
+#loading.ready { pointer-events: none; }
+#loading.ready::before { opacity: 0; }
+#loading.out { opacity: 0; visibility: hidden; }
+#loading .lw { position: absolute; left: var(--deck-content); top: calc(50% + 13px); transform: translateY(-50%); }
+#loading .wings { display: block; width: 96px; }
+#loading .word { margin: 12px 0; font: 700 clamp(88px, 7.22vw, 112px)/.91 var(--display); letter-spacing: -.012em; text-transform: uppercase; }
+#loading .sub { font: 600 24px/1.2 var(--display); letter-spacing: .48em; text-transform: uppercase; }
+.loader { position: absolute; left: var(--deck-content); right: var(--deck-content); bottom: 9vh; font: 600 16px/1.2 var(--display); letter-spacing: .12em; text-transform: uppercase; color: var(--sec); }
+.loader > div { display: flex; align-items: baseline; justify-content: space-between; gap: 32px; }
+.loader > i { display: block; height: 3px; margin-top: 16px; overflow: hidden; background: #ffffff36; }
+.loader > i::before { content: ""; display: block; width: 27%; height: 3px; background: var(--cyan); animation: load 1.6s ease-in-out infinite; }
+@keyframes load { from { transform: translateX(-100%); } to { transform: translateX(370%); } }
+#loadTip { font: 500 16px/1.2 var(--sans); letter-spacing: 0; text-transform: none; text-align: right; }
+#loadTip.err { color: var(--red); }
+
+/* ------------------------------------------------------------------ pointer hover, screen sizes, reduced motion */
+@media (hover: hover) and (pointer: fine) {
+  .cap button:hover, #apbar button:hover { background: #3a5166; }
+  #status button:hover, .tabs button:hover { color: var(--cyan); }
+  .sw:hover { background: #29465d; }
+  #coachBtn:hover { background: #213347; }
+  .ui #coachMore:hover { color: var(--cyan); }
+  .cap button:disabled:hover { background: #11212e; }
+}
+@media (max-height: 960px) { .ui .sw { gap: 4px; padding: 6px 2px; } .sw i { width: 30px; height: 28px; } }
+@media (max-height: 800px) {
+  #left, #right { top: 16px; }
+  #loading .lw { top: calc(50% + 9px); }
+  .ui .sw { gap: 3px; padding: 4px 2px; }
+  .swgrid:not(:has(> :nth-child(5))) .sw { font-size: 13px; }
+  .sw i { width: 28px; height: 24px; }
+  .sw .lamp { font-size: 11px; }
+  .swgrid { gap: 6px; }
+  #swBody { min-height: 70px; }
+  .tabs { margin: 4px 0 12px; }
+  #clItems li { min-height: 36px; padding-top: 4px; padding-bottom: 4px; }
+  #left:has(#checklist.open) { gap: 10px; }
+  #left:has(#checklist.open) #coach { flex: none; padding: 6px 20px; }   /* the task stays in full: the list scrolls */
+  #left:has(#checklist.open) #coachHint { line-height: 22px; }
+  #radioLog { max-height: 84px; }
+  #strip { top: 74px; }
+  /* the whole card has 270 px here */
+  #coach { padding: 12px 20px; }
+  #coachHead { margin: 12px 0 6px; }
+  #coachHint { line-height: 26px; }
+  #coach.alert .cap, #coach.alert #coachMore { display: none; }
+  #coach.alert #coachHead { margin-top: 0; font-size: 26px; }
+  #coach.alert #coachHint { font-size: 14px; line-height: 24px; }
+  #coach.alert #coachTasks { margin-top: 6px; font-size: 13px; }
+  #coach.alert #coachTasks li { padding-top: 5px; padding-bottom: 5px; }
+  #toasts > :not(:last-child) { display: none; }
+}
+@media (max-width: 1360px) { #hud > div { padding: 0 14px; } }
+@media (max-width: 1100px) { #left { width: min(360px, 44vw); } #coach, #primer, #checklist { width: 100%; } #right { width: min(376px, 44vw); } #radio, #switches { width: 100%; } }
+@media (prefers-reduced-motion: reduce) {
+  .ui, .spk i, .sw.hi::after, .loader > i::before, #radioLog div, #banner, .toast, #moment b, #moment span, #moment i { animation: none; }
+  .spk i { transform: scaleY(1); }
+  #primer, #primer.on { transform: none; }
+  .cap button:active, #apbar button:active, .sw:active { transform: none; }
+}
+
+/* ------------------------------------------------------------------ real airport: scenery loading screen and picture sources */
+#scenery { position: fixed; inset: 0; z-index: 40; color: #fff; background: var(--deck-ink); }
+#scenery[hidden], #credit[hidden] { display: none; }
+#scenery .lw { position: absolute; left: var(--deck-content); top: calc(50% + 13px); transform: translateY(-50%); }
+#scenery .word { margin: 12px 0; font: 700 clamp(88px, 7.22vw, 112px)/.91 var(--display); letter-spacing: -.012em; text-transform: uppercase; }
+#scenery .sub { font: 600 24px/1.2 var(--display); letter-spacing: .24em; text-transform: uppercase; }
+#scTip { font: 500 16px/1.2 var(--sans); letter-spacing: 0; text-transform: none; text-align: right; }
+#scenery .loader > i::before { width: 100%; animation: none; transform: scaleX(var(--p, 0)); transform-origin: 0 0; transition: transform 300ms ease-out; }
+#scenery .row { justify-content: flex-start; gap: 16px; height: 48px; margin-top: 24px; visibility: hidden; }
+#scenery.slow .row, #scenery.failed .row { visibility: visible; }
+#scenery.failed .loader > i { background: var(--amber); }
+#scenery.failed .loader > i::before { display: none; }
+#scenery.failed #scStep { color: var(--amber); }
+#scenery .btn { min-height: 48px; padding: 0 24px; border-radius: 4px; font: 600 20px/1 var(--display); letter-spacing: .055em; text-transform: uppercase; }
+#scenery .btn:focus-visible { outline: 3px solid var(--cyan); outline-offset: 4px; }
+/* one 22 px line at the lower edge of the picture. In the cockpit the parts above the panel move up 8 px to make room. */
+#credit { position: fixed; z-index: 31; left: 0; right: 0; bottom: 0; height: 22px; padding: 0 var(--e); display: flex; align-items: center; justify-content: space-between; gap: 24px; pointer-events: none; background: linear-gradient(#0000, #0008); color: #fff; font: 400 11px/1.2 var(--sans); text-shadow: 0 0 3px #000, 0 0 2px #000; }
+#credit img { flex: none; height: 16px; }
+#credit span { text-align: right; }
+body.cockpit #credit { bottom: calc(var(--ph) + 6px); }
+body:has(#modal.open) #credit { bottom: 0; }   /* pause and debrief: the scenery still shows, so the sources do too */
+[data-real] body.cockpit #inputs, [data-real] #apbar { bottom: calc(var(--ph) + 30px); }
+[data-real] body.cockpit { --lb: calc(var(--ph) + 30px + var(--ih) + 16px); --rb: calc(var(--ph) + 30px + 74px + 16px); }
+/* two calls at the same time (tower and cabin): the second one goes on its own line */
+#radioPrompt, #stripPrompt { display: grid; grid-template-columns: auto 1fr; justify-items: start; row-gap: 8px; }

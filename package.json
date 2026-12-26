@@ -1,0 +1,25 @@
+{
+  "name": "skyhaven-flight-academy",
+  "version": "1.0.0",
+  "type": "module",
+  "description": "Skyhaven Flight Academy - a realistic flight simulator in the browser",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node test/selfcheck.mjs && node test/outcome.mjs && node test/situations.mjs && node test/route.mjs --quick",
+    "test:route": "node test/route.mjs",
+    "test:browser": "cd dev/check && node cdp.mjs smoke.mjs && node cdp.mjs keyboard.mjs && node cdp.mjs scenarios.mjs && node cdp.mjs exams.mjs"
+  },
+  "dependencies": {
+    "@fontsource-variable/inter": "^6.0.0",
+    "@fontsource/b612": "^6.0.0",
+    "@fontsource/b612-mono": "^6.0.0",
+    "@fontsource/barlow-condensed": "^6.0.0",
+    "3d-tiles-renderer": "0.5.5",
+    "three": "0.170.0"
+  },
+  "license": "GPL-2.0-only",
+  "author": "intojhanurag",
+  "engines": {
+    "node": ">=20"
+  }
+}

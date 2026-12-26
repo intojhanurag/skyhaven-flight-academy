@@ -1,0 +1,119 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>world test</title>
+<style>html,body{margin:0;height:100%;overflow:hidden;background:#000}#hud{position:fixed;left:6px;top:4px;color:#fff;font:12px monospace;text-shadow:0 0 3px #000;white-space:pre}</style>
+<script type="importmap">{"imports":{"three":"/node_modules/three/build/three.module.js","three/addons/":"/node_modules/three/examples/jsm/"}}</script>
+</head>
+<body>
+<div id="hud"></div>
+<script type="module">
+// Test page for src/world.js. URL params:
+//   x,y,z   camera position (m)      hdg,pitch  view direction (deg)    look=x,y,z  look-at point (wins over hdg)
+//   fov     vertical field of view   hour, vis, cover, base, top, rain, lightning=1, windDir, windKt
+//   final=09|27 & dist=3000 & gs=3   put the camera on the approach (gs = angle above the aiming point)
+//   t       clock (s)   warm=N  updates before drawing (stops at a lightning strike)   frames  frames to render (default 4)   loop=1  keep running   move=m/s forward speed   dummy=1 test aircraft shape
+import * as THREE from 'three';
+import { createWorld } from '/src/world.js';
+import { AIRPORT } from '/src/airport.js';
+
+const q = new URLSearchParams(location.search), num = (k, d) => (q.has(k) ? parseFloat(q.get(k)) : d);
+const renderer = new THREE.WebGLRenderer({ antialias: true, logarithmicDepthBuffer: true, preserveDrawingBuffer: true });
+renderer.setPixelRatio(num('dpr', 1));
+renderer.setSize(innerWidth, innerHeight);
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+document.body.appendChild(renderer.domElement);
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(num('fov', 55), innerWidth / innerHeight, 0.3, 90000);
+
+const t0 = performance.now();
+const world = createWorld(scene, renderer);
+const buildMs = performance.now() - t0;
+
+let hdg = num('hdg', 90), pitch = num('pitch', 0);
+camera.position.set(num('x', -3000), num('y', 100), num('z', 0));
+if (q.has('final')) {
+  const e = AIRPORT.runway.ends[q.get('final')], d = num('dist', 3000), gs = num('gs', 3);
+  const along = d - 300;   // distance before the threshold
+  camera.position.set(e.thr[0] - e.dir[0] * along + num('off', 0) * -e.dir[1], Math.tan(gs * Math.PI / 180) * d, e.thr[1] - e.dir[1] * along + num('off', 0) * e.dir[0]);
+  hdg = e.hdg; pitch = num('pitch', -3);
+}
+const setView = () => {
+  camera.rotation.order = 'YXZ';
+  camera.rotation.set(pitch * Math.PI / 180, -hdg * Math.PI / 180, num('roll', 0) * Math.PI / 180);
+  if (q.has('look')) { const [x, y, z] = q.get('look').split(',').map(Number); camera.lookAt(x, y, z); }
+};
+setView();
+
+if (q.has('dummy')) {   // stand-in aircraft made of MeshStandardMaterial to judge the lighting
+  const m = new THREE.MeshStandardMaterial({ color: 0xf2f2f2, roughness: 0.45, metalness: 0.3 });
+  const g = new THREE.Group();
+  const fus = new THREE.Mesh(new THREE.CapsuleGeometry(2, 30, 8, 16), m); fus.rotation.z = Math.PI / 2; fus.position.y = 3.5; g.add(fus);
+  const wing = new THREE.Mesh(new THREE.BoxGeometry(5, 0.5, 34), m); wing.position.y = 3; g.add(wing);
+  const fin = new THREE.Mesh(new THREE.BoxGeometry(5, 6, 0.4), new THREE.MeshStandardMaterial({ color: 0x1040a0, roughness: 0.5 })); fin.position.set(-14, 8, 0); g.add(fin);
+  const [x, z, r] = (q.get('dummy') === '1' ? '100,300,90' : q.get('dummy')).split(',').map(Number);
+  g.position.set(x, 0, z); g.rotation.y = r * Math.PI / 180; scene.add(g);
+}
+
+const env = {
+  hour: num('hour', 14.5), visibility: num('vis', 30000), cloudCover: num('cover', 0.3), cloudBase: num('base', 1200), cloudTop: num('top', 1900),
+  rain: num('rain', 0), lightning: q.has('lightning'), windDir: num('windDir', 270), windKt: num('windKt', 8), time: num('t', 100),
+  onThunder: (d) => console.log('THUNDER ' + Math.round(d)),
+};
+if (q.has('hide')) for (const k of q.get('hide').split(',')) world.group.children[+k].visible = false;
+// warm=N: run up to N updates of 0.05 s without drawing (stops at the first lightning strike so the flash is in the picture)
+let struck = false;
+if (q.has('warm')) {
+  const cb = env.onThunder; env.onThunder = (d) => { struck = true; cb(d); };
+  for (let k = 0; k < num('warm', 0) && !struck; k++) { env.time += 0.05; world.update(0.05, camera, env); }
+}
+const frames = num('frames', 4), move = num('move', 0), dt = 1 / 60, hud = document.getElementById('hud');
+let n = 0;
+function frame() {
+  env.time += dt;
+  if (move) camera.translateZ(-move * dt);
+  world.update(dt, camera, env);
+  renderer.render(scene, camera);
+  n++;
+  if (n === frames || (q.has('loop') && n % 30 === 0)) {
+    const i = renderer.info;
+    const msg = `calls ${i.render.calls}  tris ${i.render.triangles}  points ${i.render.points}  geoms ${i.memory.geometries}  tex ${i.memory.textures}  build ${Math.round(buildMs)} ms  night ${world.isNight}  sun ${world.sunDir.toArray().map((v) => v.toFixed(2))}`;
+    if (!q.has('nohud')) hud.textContent = msg;
+    if (n === frames) {
+      console.log('WORLD-STATS ' + msg); document.title = 'done';
+      if (!q.has('loop')) {   // headless screenshots of a WebGL canvas can come out black: show a copy as a plain image
+        const img = new Image(); img.src = renderer.domElement.toDataURL('image/png'); img.style.cssText = 'position:fixed;left:0;top:0;width:100%;height:100%';
+        document.body.insertBefore(img, hud);
+      }
+      if (q.has('perf')) {   // perf=N: N more frames, each forced to finish with readPixels: real GPU cost per frame
+        const gl = renderer.getContext(), N = num('perf', 60), px1 = new Uint8Array(4), t1 = performance.now();
+        for (let k = 0; k < N; k++) { env.time += dt; camera.translateZ(-move * dt); world.update(dt, camera, env); renderer.render(scene, camera); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px1); }
+        window.__perf = `PERF ${((performance.now() - t1) / N).toFixed(2)} ms/frame at ${innerWidth}x${innerHeight} dpr ${renderer.getPixelRatio()}  calls ${renderer.info.render.calls} tris ${renderer.info.render.triangles}  ${gl.getParameter(gl.getExtension('WEBGL_debug_renderer_info')?.UNMASKED_RENDERER_WEBGL ?? gl.RENDERER)}`;
+        console.log(window.__perf);
+      }
+      if (q.has('probe')) {   // debug: centre pixels + list of world children; hide=3,7 hides children by index
+        const gl = renderer.getContext(), px = new Uint8Array(4), out = [];
+        for (const [x, y] of [[0.5, 0.75], [0.5, 0.3], [0.1, 0.1]]) { gl.readPixels(Math.floor(x * innerWidth), Math.floor(y * innerHeight), 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px); out.push([...px].join('/')); }
+        console.log('PROBE ' + out.join('  ') + ' | ' + world.group.children.map((c, k) => k + ':' + c.type + (c.visible ? '' : '(off)')).join(' '));
+      }
+      if (q.has('dispose')) {   // dispose=1: world must remove itself and free its GPU objects
+        world.dispose(); renderer.render(scene, camera);
+        console.log(`DISPOSE children ${scene.children.length} fog ${scene.fog} geoms ${renderer.info.memory.geometries} tex ${renderer.info.memory.textures} calls ${renderer.info.render.calls}`);
+      }
+    }
+  }
+  if (q.has('loop') || n < frames) requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+addEventListener('resize', () => { renderer.setSize(innerWidth, innerHeight); camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); });
+addEventListener('keydown', (e) => {   // arrows turn, W/S move, R/F up/down (loop mode)
+  const k = e.key.toLowerCase(), s = e.shiftKey ? 200 : 20;
+  if (k === 'arrowleft') hdg -= 3; if (k === 'arrowright') hdg += 3; if (k === 'arrowup') pitch += 2; if (k === 'arrowdown') pitch -= 2;
+  setView();
+  if (k === 'w') camera.translateZ(-s); if (k === 's') camera.translateZ(s); if (k === 'r') camera.position.y += s / 2; if (k === 'f') camera.position.y -= s / 2;
+});
+</script>
+</body>
+</html>

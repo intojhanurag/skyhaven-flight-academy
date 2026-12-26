@@ -1,0 +1,5 @@
+.env.local
+.work/
+node_modules/
+*.png
+.DS_Store

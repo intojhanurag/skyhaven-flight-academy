@@ -1,0 +1,67 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>test-effects</title><link rel="icon" href="data:,">
+<style>html,body{margin:0;overflow:hidden;background:#111;font:12px system-ui;color:#fff}canvas{display:block;width:100vw;height:100vh}#b{position:fixed;left:8px;top:8px;right:8px;display:flex;flex-wrap:wrap;gap:4px}#b button{font:12px system-ui;padding:3px 8px;background:#000a;color:#fff;border:1px solid #fff5;border-radius:4px}#b .on{background:#c50}#i{position:fixed;left:8px;bottom:8px;background:#000a;padding:4px 8px;white-space:pre}.clean #b,.clean #i{display:none}</style>
+<script type="importmap">{"imports":{"three":"/node_modules/three/build/three.module.js","three/addons/":"/node_modules/three/examples/jsm/"}}</script>
+</head><body><canvas id="gl"></canvas><div id="b"></div><div id="i"></div><script type="module">
+// Every accident of src/effects.js + src/rescue.js on the real airfield, with the stand-in physics of dev/fx-stub.js.
+// ?kind=belly&ac=a320&time=day|dusk|night&view=chase|tower|side|far|cockpit&t=5 (jump to 5 s, then stop)&reduced=1&rain=1
+import * as THREE from 'three';
+import { createWorld } from '/src/world.js';
+import { createAircraftModel, aircraftReady } from '/src/models.js';
+import { createEffects } from '/src/effects.js';
+import { createRescue } from '/src/rescue.js';
+import { createAudio } from '/src/audio.js';
+import { AIRPORT } from '/src/airport.js';
+import { groundHeight } from '/src/terrain.js';
+import { stage, KINDS } from '/dev/fx-stub.js';
+const q = new URLSearchParams(location.search), canvas = document.getElementById('gl');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, logarithmicDepthBuffer: true, powerPreference: 'high-performance' });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2)); renderer.toneMapping = THREE.ACESFilmicToneMapping;
+const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(55, 1, 0.3, 90000), size = () => { renderer.setSize(innerWidth, innerHeight, false); camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); }; addEventListener('resize', size); size();
+const world = createWorld(scene, renderer), HOURS = { day: 13.5, dusk: 18.6, night: 22.5 };
+const env = { focus: new THREE.Vector3(), hour: 13.5, visibility: 40000, cloudCover: 0.15, cloudBase: 1500, cloudTop: 2100, rain: 0, lightning: false, windDir: 40, windKt: 8, time: 0 };
+const audio = createAudio(); addEventListener('pointerdown', () => audio.resume());
+const place = { world, env }, hooks = { audio, camera, flash() {} }, getWorld = () => place;
+const fx = createEffects({ scene, renderer, camera, getWorld, hooks }), rescue = createRescue({ scene, getWorld, fx, hooks });
+if (q.has('reduced')) fx.setIntensity('reduced');
+let cur = null, model = null, opt = { kind: q.get('kind') || 'belly', ac: q.get('ac') || 'a320', time: q.get('time') || 'day', view: q.get('view') || 'chase' }, run = !q.has('t');
+const cam = { az: null, el: null, dist: null, n: null };
+await aircraftReady('a320'); await aircraftReady('c172');
+function start(o = {}) {
+  Object.assign(opt, o); fx.reset(); rescue.reset(); if (model) scene.remove(model); cur = stage(opt.kind, opt.ac, o.stage || {});
+  model = createAircraftModel(opt.ac); model.rotation.order = 'YXZ'; scene.add(model); cur.s.model = model; env.hour = HOURS[opt.time] ?? +opt.time; env.rain = q.has('rain') || o.rain ? 0.7 : 0; if (env.rain) Object.assign(env, { cloudCover: 0.95, visibility: 7000 }); else Object.assign(env, { cloudCover: 0.15, visibility: 40000 });
+  cur.lp = null; tick(0); buttons(); return cur;
+}
+const eye = new THREE.Vector3(), aim = new THREE.Vector3();
+function view(dt) {
+  const ac = cur.ac, L = ac.spec.dims.length, h = ac.hdg * Math.PI / 180, p = model.position; camera.clearViewOffset(); let fov = 55;
+  if (opt.view === 'tower') { camera.position.set(...AIRPORT.towerView); if (camera.position.distanceTo(p) > 4000) camera.position.set(p.x + 300, p.y + 45, p.z + 260); camera.lookAt(p); fov = Math.max(2, Math.min(45, Math.atan(L * (cam.dist || 2.6) / camera.position.distanceTo(p)) * 114)); }
+  else if (opt.view === 'cockpit') { camera.position.copy(model.userData.eye).applyQuaternion(model.quaternion).add(p); camera.quaternion.copy(model.quaternion).multiply(new THREE.Quaternion().setFromEuler(new THREE.Euler(cam.el || 0, cam.az || 0, 0, 'YXZ'))); fov = 62; }
+  else { const S = { chase: [Math.PI, 0.17, 1.25], side: [-1.75, 0.07, 1.15], front: [-0.6, 0.06, 1.3], far: [-2.2, 0.03, 7], high: [2.5, 0.6, 2.6], rear: [2.6, 0.08, 1.2] }[opt.view] || [2.6, 0.08, 1.2], az = h + (cam.az ?? S[0]) + (opt.view === 'chase' ? fx.swing() : 0), el = cam.el ?? S[1], d = L * (cam.dist ?? S[2]) * (opt.view === 'chase' ? fx.stand() : 1) + 7;
+    eye.set(p.x + Math.sin(az) * Math.cos(el) * d, 0, p.z - Math.cos(az) * Math.cos(el) * d); eye.y = Math.max(p.y + Math.sin(el) * d + L * 0.08, groundHeight(eye.x, eye.z) + 1.6); camera.position.copy(eye); camera.lookAt(aim.set(p.x, p.y + L * (cam.aim ?? 0.08), p.z)); }
+  if (opt.view === 'truck') { const u = rescue.fleet[cam.n ?? 1], a = u.h + (cam.az ?? -0.7), d = cam.dist ?? 13; camera.position.set(u.x + Math.sin(a) * d, groundHeight(u.x, u.z) + (cam.el ?? 2.6), u.z - Math.cos(a) * d); camera.lookAt(u.x, groundHeight(u.x, u.z) + 1.6, u.z); fov = 45; }
+  if (cam.at) { camera.position.set(...cam.at); camera.lookAt(...(cam.to || [p.x, p.y, p.z])); fov = cam.fov || 50; }
+  if (camera.fov !== fov) { camera.fov = fov; camera.updateProjectionMatrix(); } camera.updateMatrixWorld();
+}
+function sim(dt) { // one step without a picture
+  const ac = cur.ac; if (dt > 0) cur.step(dt); model.position.set(ac.x, ac.y, ac.z); model.rotation.set(ac.pitch * Math.PI / 180, -ac.hdg * Math.PI / 180, -ac.roll * Math.PI / 180);
+  const st = cur.st ??= { engines: [{}, {}], lights: {}, gearComp: [0.1, 0.1, 0.1] }; st.gear = ac.surf.gearPos; st.time = env.time; st.night = world.isNight; st.flaps = opt.ac === 'a320' ? 1 : 0.6; const run2 = !ac.wreck?.stoppedAt; st.lights = { beacon: run2, nav: true, strobe: run2, landing: run2, taxi: false, cabin: true }; st.engines.forEach((e) => { e.n = run2 ? 0.25 : 0; e.running = run2; }); st.propRpm = run2 ? 900 : 0; if (!ac.crashed || dt === 0) model.userData.update(st, dt);
+  for (const e of ac.events.splice(0)) { fx.onEvent(e, ac); if (e.type === 'impact') rescue.alarm(ac, cur.s); }
+  fx.pose(model, ac, dt); model.updateMatrixWorld(true); view(dt); fx.update(dt, { ac, s: cur.s, camera }); rescue.update(dt, { ac, s: cur.s }); env.time += dt;
+}
+let first = true;
+function tick(dt) { sim(dt); model.userData.setCockpitView?.(opt.view === 'cockpit'); env.focus.copy(model.position); world.update(first ? 0.1 : dt, camera, env); first = false; renderer.info.autoReset = true; renderer.render(scene, camera); }
+/** jumps to second t after the start, without pictures */
+function jump(t) { while (cur.t < t) sim(Math.min(1 / 30, t - cur.t + 1e-6)); tick(1e-4); }
+window.__fx = { fx, rescue, start, jump, tick, sim, cam, opt, env, scene, camera, renderer, world, KINDS, get cur() { return cur; }, get model() { return model; }, set run(v) { run = v; }, THREE, AIRPORT };
+function buttons() {
+  const b = document.getElementById('b'); b.innerHTML = ''; const add = (t, on, f) => { const x = document.createElement('button'); x.textContent = t; if (on) x.className = 'on'; x.onclick = f; b.append(x); };
+  for (const k in KINDS) add(k, k === opt.kind, () => start({ kind: k })); for (const a of ['a320', 'c172']) add(a, a === opt.ac, () => start({ ac: a })); for (const t of Object.keys(HOURS)) add(t, t === opt.time, () => start({ time: t })); for (const v of ['chase', 'side', 'front', 'rear', 'high', 'tower', 'far', 'cockpit', 'truck']) add(v, v === opt.view, () => { opt.view = v; buttons(); });
+  add('+30 s', 0, () => jump(cur.t + 30)); add('fire service now', 0, () => cur.s.aftermath?.skip()); add('reduced', fx.intensity === 'reduced', () => { fx.setIntensity(fx.intensity === 'full' ? 'reduced' : 'full'); start(); });
+}
+let drag = null; canvas.onpointerdown = (e) => { drag = [e.clientX, e.clientY]; }; onpointerup = () => { drag = null; }; onpointermove = (e) => { if (!drag) return; cam.az = (cam.az ?? Math.PI) - (e.clientX - drag[0]) * 0.006; cam.el = Math.max(-0.2, Math.min(1.4, (cam.el ?? 0.15) + (e.clientY - drag[1]) * 0.005)); drag = [e.clientX, e.clientY]; }; onwheel = (e) => { cam.dist = Math.max(0.4, Math.min(20, (cam.dist ?? 1.3) * (1 + e.deltaY * 0.001))); };
+start(); if (q.has('t')) jump(+q.get('t'));
+let last = performance.now(), n = 0, acc = 0;
+function frame(now) { requestAnimationFrame(frame); const dt = Math.min(0.1, (now - last) / 1000); last = now; if (!run) return; tick(dt); acc += dt; if (++n % 20 === 0) { document.getElementById('i').textContent = `${opt.kind} ${opt.ac} ${opt.time}  t ${cur.t.toFixed(1)} s  ${(20 / acc).toFixed(0)} fps  ${renderer.info.render.calls} calls\n${JSON.stringify(fx.count())}\nfire ${JSON.stringify(fx.state)}\nrescue ${JSON.stringify(rescue.status)}`; acc = 0; } }
+requestAnimationFrame(frame); window.__ready = true;
+</script></body></html>

@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Recorded sounds: audition and measurement</title>
+<link rel="icon" href="data:,">
+<style>
+  body { font: 14px system-ui; margin: 20px; max-width: 1240px; background: #14181d; color: #dde3ea; }
+  fieldset { border: 1px solid #39424d; margin: 0 0 12px; display: flex; flex-wrap: wrap; gap: 8px; }
+  button { font: inherit; } canvas { display: block; margin: 4px 0 14px; } pre { white-space: pre-wrap; }
+</style>
+<h1>Recorded sounds</h1>
+<p>Scenarios play the real mixer, rendered offline. Files play as stored. <button id="stop">Stop</button></p>
+<fieldset id="scen"><legend>Scenarios (render, then play)</legend></fieldset>
+<fieldset id="files"><legend>Single files (loops repeat)</legend></fieldset>
+<p>Engine by hand, events, speech: <a href="test-audio.html" style="color:#7cc7ff">test-audio.html</a> (uses the same recordings).</p>
+<div id="out"></div><pre id="log"></pre>
+<script type="module">
+import { createAudio, createBank } from '../src/audio.js';
+const $ = (id) => document.getElementById(id);
+const SR = 44100;
+const mix = (a, b, t) => a + (b - a) * Math.min(1, Math.max(0, t));
+// piecewise-linear: [[t, v], ...]
+const at = (pts, t) => { let p = pts[0]; for (const q of pts) { if (t < q[0]) return mix(p[1], q[1], (t - p[0]) / (q[0] - p[0])); p = q; } return p[1]; };
+const c172 = (o) => ({ type: 'c172', view: 'cockpit', surface: 'runway', onGround: true, groundSpeed: 0, ias: 0, ...o, engines: [{ n: (o.propRpm || 0) / 2700, running: o.run ?? true, starting: !!o.start }] });
+const a320 = (o) => ({ type: 'a320', view: 'cockpit', surface: 'runway', onGround: true, groundSpeed: 0, ias: 0, ...o, engines: [0, 1].map((i) => ({ n: (o.n1 || 0) / 100, running: o.run ?? true, starting: !!o.start && (!o.one || i === 0) })) });
+
+const RPM = [[0, 0], [1.4, 250], [1.8, 700], [7, 700], [9.5, 2330], [16, 2450], [19, 2600], [24, 2560], [27, 2380], [34, 2380], [37, 1100], [40, 700], [44, 700], [44.6, 0]];
+const N1 = [[0, 0], [2, 0], [18, 18], [20, 21], [26, 21], [32, 92], [50, 92], [54, 84], [62, 84], [66, 76], [74, 76], [78, 38], [86, 45], [88, 24], [90, 24], [93, 70], [98, 70], [102, 24], [108, 22], [116, 4], [122, 0]];
+const jetFrame = (t) => a320({ n1: at(N1, t), start: t >= 2 && t < 18, run: t >= 18 && t < 108, ias: at([[26, 0], [40, 145], [50, 200], [62, 280], [78, 240], [86, 140], [92, 125], [102, 40], [106, 0]], t),
+  onGround: t < 41 || t > 88, groundSpeed: at([[26, 0], [41, 75], [88, 70], [102, 20], [106, 0]], t), reverse: t > 90 && t < 100 ? Math.min(1, (t - 90) / 1.5, (100 - t) / 1.5) : 0,
+  spoilers: t > 88.5 && t < 103 ? 1 : 0, brakes: t > 92 && t < 106 ? 0.5 : 0, gearMoving: (t > 44 && t < 52) || (t > 79 && t < 85), flapsMoving: (t > 54 && t < 58) || (t > 75 && t < 78) });
+const pistonFrame = (t) => c172({ propRpm: at(RPM, t), start: t >= 0.05 && t < 1.4, run: t >= 1.4 && t < 44, ias: at([[8, 0], [16, 60], [24, 78], [34, 112], [40, 60], [42, 0]], t), onGround: t < 16 || t > 39, groundSpeed: at([[8, 0], [16, 31], [39, 30], [42, 0]], t) });
+const SCENARIOS = {
+  'c172-flight-cockpit': { s: 48, f: pistonFrame, firing: true, track: (t) => at(RPM, t) },
+  'c172-flight-outside': { s: 48, f: (t) => ({ ...pistonFrame(t), view: 'external' }), firing: true, track: (t) => at(RPM, t) },
+  'a320-flight-cockpit': { s: 126, f: jetFrame, ev: [[88, 'touchdown', 180], [52, 'gearLocked'], [85, 'gearLocked']], track: (t) => at(N1, t) },
+  'a320-flight-outside': { s: 126, f: (t) => ({ ...jetFrame(t), view: 'external' }), ev: [[88, 'touchdown', 180]], track: (t) => at(N1, t) },
+  'c172-touchdowns-80-300-800': { s: 12, f: () => c172({ propRpm: 800, ias: 50, groundSpeed: 25 }), ev: [[2, 'touchdown', 80], [5, 'touchdown', 300], [8, 'touchdown', 800]] },
+  'c172-stall': { s: 10, f: (t) => c172({ propRpm: 1100, ias: 46, onGround: false, stall: t > 2, buffet: at([[4, 0], [7, 1]], t) }) },
+  'a320-worst-case': { s: 12, f: (t) => a320({ n1: 94, ias: 330, onGround: false, rain: 1, stall: t > 3, overspeed: t > 2, masterWarn: t > 2, apDisconnect: t > 4, buffet: 1, gearMoving: true, flapsMoving: true, spoilers: 1 }), ev: [[5, 'thunder', 300], [7, 'crash']] },
+  'c172-worst-case': { s: 12, f: (t) => c172({ propRpm: 2700, ias: 60, onGround: false, rain: 1, stall: t > 3, masterWarn: t > 2, apDisconnect: t > 4, buffet: 1, flapsMoving: true }), ev: [[5, 'thunder', 300], [7, 'crash']] },
+  'rain-and-thunder': { s: 30, f: () => c172({ propRpm: 700, rain: 1 }), ev: [[2, 'thunder', 500], [12, 'thunder', 3400]] },
+  'view-changes-full-power': { s: 12, f: (t) => c172({ propRpm: 2500, ias: 70, onGround: false, view: Math.floor(t / 2) % 2 ? 'external' : 'cockpit' }), track: () => 2500 },
+  'pause-resume': { s: 9, f: () => c172({ propRpm: 2400, ias: 105, onGround: false }), pause: [3, 6] },
+};
+
+async function render(name, bankOf = createBank) {
+  const sc = SCENARIOS[name];
+  const ctx = new OfflineAudioContext(2, SR * sc.s, SR);
+  const bank = bankOf();
+  await Promise.all(['shared', 'c172', 'a320'].map((g) => bank.load(ctx, g)));
+  const audio = createAudio(ctx, bank);
+  audio.setVolume(sc.vol ?? 1);
+  const step = 0.05; const evs = [...(sc.ev || [])];
+  for (let k = 0; k * step < sc.s; k++) {
+    const t = k * step;
+    ctx.suspend(t).then(() => {
+      if (sc.pause && t >= sc.pause[0] && t < sc.pause[1]) { if (t - sc.pause[0] < step) audio.setPaused(true); }
+      else { if (sc.pause && t >= sc.pause[1] && t - sc.pause[1] < step) audio.setPaused(false); audio.update(sc.f(t), step); }
+      while (evs.length && evs[0][0] <= t) audio.event(evs[0][1], evs.shift()[2]);
+      ctx.resume();
+    });
+  }
+  return ctx.startRendering();
+}
+
+// ---- measurement
+function fft(re, im) {
+  const n = re.length;
+  for (let i = 1, j = 0; i < n; i++) { let b = n >> 1; for (; j & b; b >>= 1) j ^= b; j ^= b; if (i < j) { [re[i], re[j]] = [re[j], re[i]]; [im[i], im[j]] = [im[j], im[i]]; } }
+  for (let len = 2; len <= n; len <<= 1) {
+    const a = -2 * Math.PI / len;
+    for (let i = 0; i < n; i += len) for (let k = 0; k < len / 2; k++) {
+      const c = Math.cos(a * k), s = Math.sin(a * k), p = i + k, q = p + len / 2;
+      const x = re[q] * c - im[q] * s, y = re[q] * s + im[q] * c;
+      re[q] = re[p] - x; im[q] = im[p] - y; re[p] += x; im[p] += y;
+    }
+  }
+}
+const N = 4096; const win = Float64Array.from({ length: N }, (_, i) => 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / N));
+const db = (x) => 20 * Math.log10(x + 1e-9);
+function spectra(x, cols) {
+  const out = [];
+  for (let c = 0; c < cols; c++) {
+    const o = Math.floor((c * (x.length - N)) / Math.max(1, cols - 1));
+    const re = new Float64Array(N), im = new Float64Array(N);
+    for (let i = 0; i < N; i++) re[i] = x[o + i] * win[i];
+    fft(re, im);
+    out.push(Float64Array.from({ length: N / 2 }, (_, i) => Math.hypot(re[i], im[i]) / (N / 4)));
+  }
+  return out;
+}
+const centroid = (sp) => { let a = 0, b = 0; for (let i = 1; i < sp.length; i++) { const p = sp[i] ** 2; a += p * i; b += p; } return b ? (a / b) * SR / N : 0; };
+export function measure(buf, sc) {
+  const L = buf.getChannelData(0), R = buf.getChannelData(1);
+  let peak = 0, sum = 0, clip = 0, nan = 0, jump = 0, jumpAt = 0;
+  for (let i = 0; i < L.length; i++) {
+    const m = Math.max(Math.abs(L[i]), Math.abs(R[i])); if (m > peak) peak = m; if (m >= 0.999) clip++; if (!(m < 9)) nan++; sum += L[i] ** 2;
+    if (i) { const d = Math.abs(L[i] - L[i - 1]); if (d > jump) { jump = d; jumpAt = i / SR; } }
+  }
+  // Pitch proof for the piston engine: strongest tone within 7 % of rpm / 30, by Goertzel, once a second.
+  const pitch = []; if (sc?.firing) for (let s = 0; s < Math.floor(L.length / SR); s++) {
+    const want = sc.track(s + 0.5) / 30; let best = 0, bf = 0;
+    if (want > 20 && Math.abs(sc.track(s) - sc.track(s + 1)) < 25) for (let f = want * 0.93; f < want * 1.07; f += want * 0.0025) { const w = 2 * Math.cos((2 * Math.PI * f) / SR); let a = 0, b = 0; for (let i = s * SR; i < (s + 1) * SR; i++) { const c = L[i] * (0.5 - 0.5 * Math.cos(2 * Math.PI * (i - s * SR) / SR)) + w * a - b; b = a; a = c; } const p = a * a + b * b - w * a * b; if (p > best) { best = p; bf = f; } }
+    pitch.push(bf ? +(100 * (bf / want - 1)).toFixed(1) : null);
+  }
+  let hs = 0, hy = 0, hx = 0; const hk = Math.exp(-2 * Math.PI * 250 / SR); for (let i = 0; i < L.length; i++) { hy = hk * (hy + L[i] - hx); hx = L[i]; hs += hy * hy; }
+  const secs = Math.floor(L.length / SR); const rms = [], cen = []; const sp = spectra(L, secs * 4);
+  for (let s = 0; s < secs; s++) { let q = 0; for (let i = s * SR; i < (s + 1) * SR; i++) q += L[i] ** 2; rms.push(+db(Math.sqrt(q / SR)).toFixed(1)); cen.push(Math.round((centroid(sp[s * 4]) + centroid(sp[s * 4 + 1]) + centroid(sp[s * 4 + 2]) + centroid(sp[s * 4 + 3])) / 4)); }
+  return { peak: +peak.toFixed(3), above250HzDb: +db(Math.sqrt(hs / L.length)).toFixed(1), pitchErrorPct: sc?.firing ? pitch : undefined, rmsDb: +db(Math.sqrt(sum / L.length)).toFixed(1), clip, nan, jump: +jump.toFixed(3), jumpAt: +jumpAt.toFixed(2), rms, cen, silentSeconds: rms.filter((v) => v < -60).length,
+    track: sc?.track ? rms.map((_, s) => Math.round(sc.track(s + 0.5))) : undefined };
+}
+export function draw(buf, title, track) {
+  const W = 1200, H = 260, c = Object.assign(document.createElement('canvas'), { width: W, height: H + 90 }); const g = c.getContext('2d');
+  g.fillStyle = '#0b0e12'; g.fillRect(0, 0, W, H + 90);
+  const x = buf.getChannelData(0), sp = spectra(x, W), img = g.createImageData(W, H), lo = Math.log(25), hi = Math.log(16000);
+  for (let X = 0; X < W; X++) for (let Y = 0; Y < H; Y++) {
+    const f = Math.exp(hi - (Y / H) * (hi - lo)), b = f * N / SR, i = Math.floor(b), v = db(sp[X][i] * (1 - b + i) + sp[X][i + 1] * (b - i)), k = Math.min(1, Math.max(0, (v + 95) / 75)), o = (Y * W + X) * 4;
+    img.data[o] = 255 * Math.min(1, k * 1.7); img.data[o + 1] = 255 * Math.max(0, k * 1.8 - 0.65); img.data[o + 2] = 255 * Math.max(0, Math.sin(k * Math.PI) * 0.7, k * 4 - 3); img.data[o + 3] = 255;
+  }
+  g.putImageData(img, 0, 0);
+  g.font = '12px system-ui'; const sec = x.length / SR;
+  for (const f of [50, 100, 200, 500, 1000, 2000, 5000, 10000]) { const y = H * (hi - Math.log(f)) / (hi - lo); g.fillStyle = '#ffffff30'; g.fillRect(0, y, W, 1); g.fillStyle = '#fff'; g.fillText(f >= 1000 ? f / 1000 + 'k' : f, 3, y - 2); }
+  const step = sec > 60 ? 10 : sec > 20 ? 5 : 1; for (let s = 0; s < sec; s += step) { g.fillStyle = '#ffffff30'; g.fillRect((s / sec) * W, 0, 1, H + 90); g.fillStyle = '#aab'; g.fillText(s + 's', (s / sec) * W + 2, H + 86); }
+  // level (peak and RMS) under the picture
+  for (let X = 0; X < W; X++) { let p = 0, q = 0; const a = Math.floor((X / W) * x.length), b = Math.floor(((X + 1) / W) * x.length); for (let i = a; i < b; i++) { p = Math.max(p, Math.abs(x[i])); q += x[i] ** 2; } const y = (v) => Math.max(0, 70 + db(v)); g.fillStyle = '#35607a'; g.fillRect(X, H + 72 - y(p), 1, y(p)); g.fillStyle = '#7cc7ff'; const r = y(Math.sqrt(q / (b - a))); g.fillRect(X, H + 72 - r, 1, r); }
+  if (track) { g.strokeStyle = '#ffb000'; g.lineWidth = 2; g.beginPath(); let m = 0; for (let X = 0; X < W; X++) m = Math.max(m, track((X / W) * sec)); for (let X = 0; X < W; X++) g.lineTo(X, H + 70 - 60 * track((X / W) * sec) / m); g.stroke(); }
+  g.fillStyle = '#fff'; g.font = 'bold 14px system-ui'; g.fillText(title, 44, 16);
+  return c;
+}
+window.T = { SCENARIOS, render, measure, draw, createAudio, createBank, SR };
+
+// ---- by hand
+let live; let playing;
+const play = (buf, loop) => { live ??= new AudioContext(); playing?.stop(); playing = live.createBufferSource(); playing.buffer = buf; if (loop) { playing.loop = true; playing.loopStart = 0.15; playing.loopEnd = 0.15 + loop; } playing.connect(live.destination); playing.start(0, loop ? 0.15 : 0); };
+$('stop').onclick = () => { playing?.stop(); playing = null; };
+const button = (box, text, fn) => { const b = document.createElement('button'); b.textContent = text; b.onclick = fn; box.append(b); };
+for (const name in SCENARIOS) button($('scen'), name, async () => { const b = await render(name); $('out').replaceChildren(draw(b, name, SCENARIOS[name].track)); $('log').textContent = JSON.stringify(measure(b, SCENARIOS[name])); play(b); });
+const { SOUNDS } = await import('../src/audio.js');
+for (const group in SOUNDS) for (const n in SOUNDS[group]) button($('files'), n, async () => { live ??= new AudioContext(); const b = await live.decodeAudioData(await (await fetch(`../assets/sounds/${n}.m4a`)).arrayBuffer()); play(b, SOUNDS[group][n][0]); });
+
+// ---- ?autotest: levels, loop seams after decoding, fallback when files are missing. Ends with AUTOTEST OK or AUTOTEST FAILED.
+async function seams() {
+  const ctx = new OfflineAudioContext(1, SR, SR); const rows = [];
+  for (const [n, [len]] of Object.entries(Object.assign({}, ...Object.values(SOUNDS)))) {
+    const b = await ctx.decodeAudioData(await (await fetch(`../assets/sounds/${n}.m4a`)).arrayBuffer()); const d = b.getChannelData(0);
+    if (!len) { rows.push({ n, secs: +b.duration.toFixed(2) }); continue; }
+    const a = Math.round(0.15 * SR), z = Math.round((0.15 + len) * SR); const steps = new Float32Array(z - a);
+    for (let i = a + 1; i < z; i++) steps[i - a] = Math.abs(d[i] - d[i - 1]);
+    steps.sort(); rows.push({ n, secs: +b.duration.toFixed(2), seam: +Math.abs(d[a] - d[z - 1]).toFixed(4), usual: +steps[Math.floor(steps.length * 0.999)].toFixed(4), room: +(b.duration - 0.15 - len).toFixed(3) });
+  }
+  return rows;
+}
+window.T.seams = seams;
+async function autotest() {
+  const log = (...x) => { $('log').textContent += x.join(' ') + '\n'; };
+  const ok = (v, m) => { if (!v) throw new Error(m); };
+  for (const r of await seams()) {
+    log(JSON.stringify(r));
+    if ('seam' in r) { ok(r.seam <= r.usual * 1.2 + 0.002, `${r.n}: step at the loop point`); ok(r.room > 0.01, `${r.n}: loop end is outside the file`); }
+  }
+  for (const n in SCENARIOS) {
+    const m = measure(await render(n), SCENARIOS[n]);
+    log(n, 'peak', m.peak, 'rms', m.rmsDb, 'silent s', m.silentSeconds);
+    ok(!m.nan && !m.clip && m.peak < 0.9, n + ': level'); ok(m.silentSeconds === (SCENARIOS[n].pause ? 2 : 0), n + ': silence');
+  }
+  // Change of aircraft while the flaps move: nothing of the first aircraft may stay.
+  SCENARIOS['aircraft-change'] = { s: 8, f: (t) => (t < 4 ? c172({ propRpm: 2400, flapsMoving: true }) : a320({ n1: 0, run: false })) };
+  const change = measure(await render('aircraft-change')); log('aircraft-change', change.rms.join(' ')); ok(change.rms[3] > -30 && change.rms[7] < -45, 'aircraft-change: sound left over');
+  const none = () => createBank(new URL('/no-such-folder/', location.href));
+  const some = () => { const b = createBank(); return { ...b, get: (x) => (x === 'c172-mid' || x === 'a320-climb-in' || x === 'air' || x === 'tyre-chirp' ? undefined : b.get(x)), waiting: () => false }; };
+  for (const [what, bank] of [['no files', none], ['some files missing', some]]) for (const n of ['c172-flight-cockpit', 'a320-flight-cockpit', 'c172-touchdowns-80-300-800', 'c172-worst-case']) {
+    const m = measure(await render(n, bank), SCENARIOS[n]); log(what, n, 'peak', m.peak, 'rms', m.rmsDb, 'silent s', m.silentSeconds);
+    ok(!m.nan && m.peak < 0.96 && m.rmsDb > -40, `${what}, ${n}: fallback`);
+  }
+}
+if (new URLSearchParams(location.search).has('autotest')) autotest().then(() => { $('log').textContent += '\nAUTOTEST OK'; }, (e) => { $('log').textContent += `\nAUTOTEST FAILED: ${e.stack || e}`; });
+document.body.dataset.ready = 1;
+</script>
+</html>
