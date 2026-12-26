@@ -9,7 +9,7 @@ import { placeOf, toLocal, toWorld } from './nav.js';
 import { Geo, clamp, lerp, frac, sstep, rng, arcPts, turnPts, catmull } from './geo.js';
 import { LOOK } from './world-sites.js';
 import { worldHeight } from './world-terrain.js';
-import { LandLights, growLand, buildPatch, patchCentre, depthMap, gridHeight, sceneryAllowed, forestF, CITY, ROADS, VILLAGES, TILE, TILES, DEPTH_N, LAMP_HALF, LAMP_N, TOWNS, SEA, Y_GRASS } from './world-land.js';
+import { LandLights, growLand, buildPatch, patchCentre, depthMap, gridHeight, sceneryAllowed, forestF, homeForestF, RAND, RAND_N, WOODS, WOOD_BASE, HOME_WOODS, DISTRICT, CITY, ROADS, VILLAGES, TILE, TILES, DEPTH_N, LAMP_HALF, LAMP_N, TOWNS, SEA, Y_GRASS } from './world-land.js';
 
 const DEG = Math.PI / 180;
 const HOME_DEF = structuredClone(AIRPORT);       // Skyhaven, as it is when the game loads
@@ -46,6 +46,13 @@ vec2 lampsAt(vec2 p, float bias) {
   vec2 a = texture2D(wLamps, (p - wMap.xy) / ${(LAMP_HALF * 2).toFixed(1)} + 0.5, bias).rg;
   return wMix < 1.0 ? mix(texture2D(wLampsB, (p - wMap.zw) / ${(LAMP_HALF * 2).toFixed(1)} + 0.5, bias).rg, a, wMix) : a;
 }
+`;
+
+// The random numbers of the land (world-land.js): one cell, or smooth noise between the cells, as four fields.
+const LAND_GLSL = /* glsl */`
+uniform sampler2D wRand;
+vec4 landCell(vec2 c) { return texelFetch(wRand, ivec2(c) & ${RAND_N - 1}, 0); }
+vec4 landNoise(vec2 q) { vec2 i = floor(q), f = q - i; return textureLod(wRand, (i + f * f * (3.0 - 2.0 * f) + 0.5) / ${RAND_N}.0, 0.0); }
 `;
 
 // ---------------------------------------------------------------- textures
@@ -298,8 +305,8 @@ function terrainMaterial(noiseTex) {
     sh.uniforms.uNoise = { value: noiseTex };
     sh.uniforms.uCity = { value: new THREE.Vector4(CITY.x, CITY.z, CITY.r, CITY.pitch) };
     sh.vertexShader = sh.vertexShader
-      .replace('#include <common>', '#include <common>\nuniform vec2 uPatch;\nvarying vec3 vWPos;\nvarying vec3 vWNrm;\nvarying vec2 vNear;')
-      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvWPos = position + vec3(uPatch.x, 0.0, uPatch.y);\nvWNrm = normal;\nvNear = position.xz;');
+      .replace('#include <common>', '#include <common>\nuniform vec2 uPatch;\nvarying vec3 vWPos;\nvarying vec3 vWNrm;\nvarying vec2 vNear;\n' + LAND_GLSL + SLOW_GLSL)
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvWPos = position + vec3(uPatch.x, 0.0, uPatch.y);\nvWNrm = normal;\nvNear = position.xz;\nslowNoise(vWPos.xz);');
     sh.fragmentShader = sh.fragmentShader
       .replace('#include <common>', '#include <common>\n' + TERRAIN_GLSL)
       .replace('#include <clipping_planes_fragment>', `
@@ -311,9 +318,11 @@ function terrainMaterial(noiseTex) {
       .replace('#include <map_fragment>', 'diffuseColor.rgb = terrainColor();')
       .replace('#include <normal_fragment_maps>', `
         #include <normal_fragment_maps>
+        if (turfAmount > 0.0) {
         vec2 tuft = texture2D(turf_nor_gl, vec2(vNear.x,-vNear.y) / 2.15 + uPh[1]).rg * 2.0 - 1.0;
         tuft = turnL(vec2(tuft.x, -tuft.y));
-        normal = normalize(normal + mat3(viewMatrix) * vec3(tuft.x, 0.0, tuft.y) * turfAmount * 0.65);`);
+        normal = normalize(normal + mat3(viewMatrix) * vec3(tuft.x, 0.0, tuft.y) * turfAmount * 0.65);
+        }`);
   };
   mat.userData.at = (X, Z) => {
     own.uPatch.value.set(X, Z);
@@ -354,7 +363,24 @@ class Patch {
   }
 }
 
-const TERRAIN_GLSL = /* glsl */`
+// Shapes of 600 m and more: one reading for each corner of the mesh is enough, and it costs much less than one for each pixel.
+const SITE_GLSL = /* glsl */`#define SITE_N ${Object.keys(SITES).length}
+const vec4 SITE_AT[SITE_N] = vec4[SITE_N](${Object.values(SITES).map((q) => `vec4(${[q.frame.x, q.frame.z, q.frame.c, q.frame.s].map((v) => v.toFixed(8)).join(', ')})`).join(', ')});
+`;
+const woodSum = (list) => list.map(([c, s, m, k, a]) => ` + ${a.toFixed(3)} * (landNoise(vec2(${c.toFixed(4)} * p.x + ${s.toFixed(4)} * p.y, ${c.toFixed(4)} * p.y - ${s.toFixed(4)} * p.x) / ${m.toFixed(1)}).${'rgba'[k]} - 0.5)`).join('');
+const SLOW_GLSL = SITE_GLSL + /* glsl */`
+uniform sampler2D uNoise;
+varying vec4 vBig, vMid, vFine, vSlow, vSoft;      // vSlow: xy = place in the grid of districts, z = large woods, w = steps of the textures. vSoft: xy = bend of the fields, z = light and dark grass, w = 1 in the fields round the airports of the routes
+void slowNoise(vec2 p) {
+  vMid = landNoise(mat2(0.87, 0.5, -0.5, 0.87) * p / 6100.0); vBig = landNoise(mat2(0.31, -0.95, 0.95, 0.31) * p / 26000.0); vFine = landNoise(mat2(0.64, 0.77, -0.77, 0.64) * p / 1700.0);
+  float open = 0.0; for (int i = 1; i < SITE_N; i++) open += 1.0 - smoothstep(2200.0, 5200.0, distance(p, SITE_AT[i].xy));
+  vSlow = vec4((p + (landNoise(p / 2600.0).rg - 0.5) * 1700.0 + (landNoise(p / 640.0).ba - 0.5) * 420.0) / ${DISTRICT.toFixed(1)}, ${WOOD_BASE.toFixed(3)} - 1.6 * open${woodSum(WOODS.slice(0, 3))}, landNoise(p / 1150.0).a);
+  float grey = textureLod(uNoise, p / 4100.0, 1.0).r, wild = smoothstep(${HOME_WOODS[0]}.0, ${HOME_WOODS[1]}.0, max(abs(p.x), abs(p.y)));
+  vSoft = vec4(textureLod(uNoise, p / 11400.0, 0.0).ra - 0.5, mix(grey, 0.65 * vFine.a + 0.35 * vMid.g, wild), open);
+}
+`;
+const TERRAIN_GLSL = SITE_GLSL + /* glsl */`
+varying vec4 vBig, vMid, vFine, vSlow, vSoft;
 uniform sampler2D turf_diff, turf_nor_gl, pasture_diff, soil_diff, meadow_diff, earth_diff;
 uniform float turfReady, pastureReady, soilReady, meadowReady, earthReady;
 float turfAmount;
@@ -370,61 +396,148 @@ SITE_CONSTS
 float hash21(vec2 p) { p = fract(p * vec2(0.1031, 0.1030)); p += dot(p, p.yx + 33.33); return fract((p.x + p.y) * p.x); }
 /** 0 near Skyhaven, 1 in the land of the routes. */
 float farLand(vec2 p, float r) { return smoothstep(r, r + 14000.0, length(p)); }
-float forestF(vec2 p) {
-  float far = smoothstep(40000.0, 52000.0, max(abs(p.x), abs(p.y)));      // outside the home box the pattern must not repeat
-  p += far * vec2(1900.0 * sin(p.y * 0.00023 + 0.6), 1700.0 * sin(p.x * 0.00019 + 2.2));
-  return far * (0.5 * sin(p.x * 0.00041 + 1.1) * sin(p.y * 0.00033 + 0.7) + 0.5 * sin(p.x * 0.00071 + p.y * 0.00113 + 1.3) + 0.4 * sin(p.x * 0.00157 - p.y * 0.00067 + 0.4)) + (1.0 - 0.65 * far) * sin(p.x * 0.0011 + 1.7) * sin(p.y * 0.0013 + 0.4) + 0.6 * sin(p.x * 0.0031 - p.y * 0.0027 + 2.1) + 0.35 * sin(p.x * 0.0083 + p.y * 0.0071);
+float forestF(vec2 p, float wild, vec4 tiny) {                           // same formula in world-land.js
+  float f = 0.0;
+  if (wild < 1.0) f = (1.0 - wild) * (sin(p.x * 0.0011 + 1.7) * sin(p.y * 0.0013 + 0.4) + 0.6 * sin(p.x * 0.0031 - p.y * 0.0027 + 2.1) + 0.35 * sin(p.x * 0.0083 + p.y * 0.0071));
+  if (wild > 0.0) f += wild * (vSlow.z + WOOD_SUM);
+  return f;
 }
+/** The district of a place: x, y = its cell, z = metres to the next district. */
+vec3 districtAt(vec2 g) {
+  vec2 c = floor(g - 0.5), o = c + 0.25 - g;       // the centres stay inside the middle half of their cells: the nearest one is always one of these four
+  vec2 a0 = o + 0.5 * landCell(c).rg, a1 = o + vec2(1.0, 0.0) + 0.5 * landCell(c + vec2(1.0, 0.0)).rg, a2 = o + vec2(0.0, 1.0) + 0.5 * landCell(c + vec2(0.0, 1.0)).rg, a3 = o + 1.0 + 0.5 * landCell(c + 1.0).rg;
+  vec4 d = vec4(dot(a0, a0), dot(a1, a1), dot(a2, a2), dot(a3, a3));
+  vec3 l = d.x < d.y ? vec3(a0, 0.0) : vec3(a1, 1.0), u = d.z < d.w ? vec3(a2, 2.0) : vec3(a3, 3.0), n = dot(l.xy, l.xy) < dot(u.xy, u.xy) ? l : u;      // the nearest one
+  vec4 far = vec4(length(a0 - n.xy), length(a1 - n.xy), length(a2 - n.xy), length(a3 - n.xy)), gap = (d - dot(n.xy, n.xy)) / max(2.0 * far, 0.02) + step(far, vec4(0.001)) * 9.0;      // to the line in the middle between it and each other one
+  return vec3(c + vec2(mod(n.z, 2.0), step(1.5, n.z)), min(min(gap.x, gap.y), min(gap.z, gap.w)) * DISTRICT);
+}
+/** A tiled texture without tiles: two readings, each moved by a step that changes from place to place. apart: xy, zw = the steps, noTile = share of the second one. */
+vec4 apart; float noTile;
+vec4 loose(sampler2D t, vec2 uv) { vec4 a = texture2D(t, uv + apart.xy); if (noTile > 0.0) a = mix(a, texture2D(t, uv + apart.zw), noTile); return a; }
 vec3 terrainColor() {
   vec2 p = vWPos.xz;
   float h = vWPos.y;
   float dist = length(vSurface - cameraPosition);
   float slope = 1.0 - normalize(vWNrm).y;
-  float nL = texture2D(uNoise, p / 4100.0).r;
-  float nM = mix(texture2D(uNoise, mat2(0.8, -0.6, 0.6, 0.8) * p / 530.0).r, texture2D(uNoise, mat2(0.28, 0.96, -0.96, 0.28) * p / 1370.0).a, 0.45);
+  float wild = smoothstep(${HOME_WOODS[0]}.0, ${HOME_WOODS[1]}.0, max(abs(p.x), abs(p.y)));      // 0: the land round Skyhaven, as it always was
+  float px = max(length(dFdx(p)), length(dFdy(p)));                         // metres of ground in one pixel
+  // step k of the textures: the even steps move one reading, the odd steps the other one, and each moves while its share is 0
+  float step1 = vSlow.w * 11.0 * wild, even = 2.0 * floor(step1 * 0.5 + 0.5), odd = 2.0 * floor(step1 * 0.5) + 1.0;
+  noTile = smoothstep(0.68, 0.95, 1.0 - abs(step1 - odd)); apart = vec4(even * vec2(0.6180, 0.2451), odd * vec2(0.6180, 0.2451));
+  float nL = vSoft.z;
+  float nM = mix(loose(uNoise, mat2(0.8, -0.6, 0.6, 0.8) * p / 530.0).r, loose(uNoise, mat2(0.28, 0.96, -0.96, 0.28) * p / 1370.0).a, 0.45);
   float nS = mix(texture2D(uNoise, mat2(0.6, 0.8, -0.8, 0.6) * p / 61.0).g, texture2D(uNoise, mat2(0.92, -0.39, 0.39, 0.92) * p / 197.0).r, 0.4);
-  vec3 closeUp = texture2D(uNoise, mat2(0.96, -0.28, 0.28, 0.96) * vNear / 7.3 + uPh[0]).rgb;
+  // what the land is like, from 5 km to 50 km: wet or dry, crops or cattle, which trees
+  vec4 mid = vMid, big = vBig, fine = vFine, tiny = wild > 0.0 ? landNoise(vec2(0.94 * p.x + 0.34 * p.y, 0.94 * p.y - 0.34 * p.x) / 410.0) : vec4(0.5);
+  float dry = wild * max((mid.r - 0.5) * 0.7 + big.r - 0.5, -0.22 + 0.08 * mid.r), open = vSoft.w;
+  vec3 closeUp = px > 30.0 ? textureLod(uNoise, vec2(0.5), 20.0).rgb : texture2D(uNoise, mat2(0.96, -0.28, 0.28, 0.96) * vNear / 7.3 + uPh[0]).rgb;      // over 30 m only the mean value of a tile is left
   float nF = closeUp.g + (closeUp.b - 0.5) * 1.25;
 
   vec3 grass = mix(vec3(0.10, 0.17, 0.04), vec3(0.19, 0.23, 0.07), nL);
 
-  // patchwork of fields
-  vec2 bend = texture2D(uNoise, p / 11400.0).ra - 0.5;
-  vec2 q = mat2(0.94, -0.342, 0.342, 0.94) * (p + bend * 380.0 + 65.0 * sin(p.yx * 0.0013)) / 240.0;
-  q.x += sin(q.x * 0.91) * 0.4;
-  float colId = floor(q.x);
-  float len = 0.7 + 1.3 * hash21(vec2(colId, 3.7));
-  float qy = q.y / len + hash21(vec2(colId, 9.1));
-  vec2 id = vec2(colId, floor(qy));
-  vec2 f = vec2(fract(q.x), fract(qy));
-  float r = hash21(id + 0.5);
-  vec3 field = r < 0.22 ? vec3(0.107, 0.128, 0.062) : r < 0.42 ? vec3(0.18, 0.18, 0.093) : r < 0.60 ? vec3(0.235, 0.192, 0.099)
-             : r < 0.76 ? vec3(0.14, 0.098, 0.071) : vec3(0.078, 0.114, 0.049);
-  field *= 0.74 + 0.3 * hash21(id + 7.3) + 0.16 * nL;
-  vec2 crop = (r > 0.5 ? q : q.yx) * vec2(0.96, 0.047);
-  field *= 0.8 + 0.39 * texture2D(uNoise, crop).g;
-  float edge = min(min(f.x, 1.0 - f.x) * 240.0, min(f.y, 1.0 - f.y) * 240.0 * len);
-  float furrow = sin((r > 0.5 ? f.x : f.y * len) * 290.0);
-  field *= 1.0 + 0.09 * furrow * (1.0 - smoothstep(100.0, 450.0, dist));
-  field = mix(vec3(0.045, 0.062, 0.024), field, smoothstep(2.0, 7.0, edge + (nS - 0.5) * 4.0));
-
   // the high plain in the south has fields too (same formula in world-terrain.js)
   float plain = max(abs(p.x), abs(p.y)) <= 40000.0 ? 0.0 : smoothstep(44000.0, 64000.0, p.y + 3000.0 * sin(p.x * 0.00011));
-  float lowland = max(plain, 1.0 - smoothstep(70.0, 150.0, h + (nM - 0.5) * 40.0));
-  vec3 col = mix(mix(grass, vec3(0.22, 0.21, 0.10), smoothstep(500.0, 950.0, h)), field, lowland);
+  // patchwork of fields
+  vec3 field = vec3(0.0); vec2 id = vec2(0.0); float r = 0.3, own = 0.0;
+  vec2 bend = vSoft.xy;
+  float rise = length(vWNrm.xz) / max(vWNrm.y, 0.2);
+  float level = (1.0 - smoothstep(5600.0, 7600.0, abs(p.x))) * smoothstep(-2700.0, -2200.0, p.y) * (1.0 - smoothstep(2600.0, 3600.0, p.y));
+  float shore = (h + 4.0) / max(rise, 0.012) + level * 1e4;
+  float fo = forestF(p, wild, tiny) + (nM - 0.5) * 0.5 + smoothstep(100.0, 350.0, h) * 0.9 * (1.0 - plain);
+  if ((plain > 0.0 || h < 195.0) && !(wild == 1.0 && fo > 0.76 && h < 500.0 && shore > 220.0)) {      // no need to draw the fields under a closed wood
+  vec3 district = districtAt(vSlow.xy);
+  float home = max(abs(district.x + 0.5), abs(district.y + 0.5)) < 2.0 ? 1.0 : 0.0;
+  vec4 d1 = landCell(district.xy), d2 = landCell(district.xy + 91.0);
+  float turn = d1.b * PI, key = home > 0.0 ? 0.0 : 7.0 + floor(d2.b * 200.0), size = home > 0.0 ? 240.0 : mix(150.0, 400.0, d1.a * d1.a);
+  mat2 along = home > 0.0 ? mat2(0.94, -0.342, 0.342, 0.94) : mat2(cos(turn), -sin(turn), sin(turn), cos(turn));
+  vec2 q = along * (p + bend * 380.0 + 65.0 * sin(p.yx * 0.0013)) / size;
+  q.x += sin(q.x * 0.91) * 0.4;
+  float colId = floor(q.x);
+  float len = home > 0.0 ? 0.7 + 1.3 * hash21(vec2(colId, 3.7)) : mix(0.6, 1.5, d2.r) * (0.6 + 1.1 * hash21(vec2(colId + key, 3.7)));      // some districts have long strips, some have square fields
+  float qy = q.y / len + hash21(vec2(colId + key, 9.1));
+  id = vec2(colId, floor(qy));
+  vec2 f = vec2(fract(q.x), fract(qy));
+  vec2 cut = vec2(1.0);
+  if (home < 0.5) {
+    id += key * vec2(1.0, 0.37);
+    float halves = hash21(id + 21.7);                                       // many fields are cut in two parts
+    if (halves > 0.72) { cut.y = 0.5; f.y *= 2.0; id.y += 0.5 * floor(f.y); f.y = fract(f.y); }
+    else if (halves < 0.26) { cut.x = 0.5; f.x *= 2.0; id.x += 0.5 * floor(f.x); f.x = fract(f.x); }
+  }
+  r = hash21(id + 0.5); own = hash21(id + 11.3) - 0.5;
+  if (home < 0.5 && hash21(id + 31.7) > 0.42 + 0.75 * smoothstep(0.28, 0.62, 0.55 * big.g + 0.25 * mid.g + 0.2 * d2.g)) r = r < 0.4 ? 0.1 : 0.9;      // cattle land: mostly grass
+  field = r < 0.22 ? vec3(0.107, 0.128, 0.062) : r < 0.42 ? vec3(0.18, 0.18, 0.093) : r < 0.60 ? vec3(0.235, 0.192, 0.099)
+             : r < 0.76 ? vec3(0.14, 0.098, 0.071) : vec3(0.078, 0.114, 0.049);
+  field *= 0.74 + 0.3 * hash21(id + 7.3) + 0.16 * nL;
+  if (home < 0.5) field *= 1.0 + (vec3(d1.a, d2.g, d2.a) - 0.5) * vec3(0.34, 0.16, 0.36) + 0.3 * own;                 // the soil and the farmers of the district
+  vec2 crop = (r > 0.5 ? q : q.yx) * vec2(0.96, 0.047) + (home > 0.0 ? vec2(0.0) : vec2(own * 7.0, r * 5.0));
+  field *= 0.8 + 0.39 * texture2D(uNoise, crop).g;
+  float edge = min(min(f.x, 1.0 - f.x) * size * cut.x, min(f.y, 1.0 - f.y) * size * len * cut.y);
+  if (home < 0.5) edge = min(edge, district.z);
+  float furrow = sin((r > 0.5 ? f.x * cut.x : f.y * len * cut.y) * size * 1.2083);
+  field *= 1.0 + 0.09 * furrow * (1.0 - smoothstep(100.0, 450.0, dist));
+  float hedge = (1.0 - smoothstep(2.0, 7.0, edge + (nS - 0.5) * 4.0)) * (home > 0.0 ? 1.0 : 0.3 + 0.7 * d2.r) * (1.0 - 0.75 * smoothstep(5.0, 18.0, px));      // thinner than a pixel: it must not flicker
+  field = mix(field, vec3(0.045, 0.062, 0.024), hedge);
 
-  float fo = forestF(p) + (nM - 0.5) * 0.5 + smoothstep(100.0, 350.0, h) * 0.9 * (1.0 - plain);
+  }
+  float lowland = max(plain, 1.0 - smoothstep(70.0, 150.0, h + (nM - 0.5) * 40.0));
+  vec3 hill = mix(grass, vec3(0.22, 0.21, 0.10), smoothstep(500.0, 950.0, h));
+  float heath = 0.0, coast = 0.0;
+  if (wild > 0.0) {
+    // hill land: grass, bracken and heather, loose stones below the snow
+    vec3 moor = mix(vec3(0.098, 0.122, 0.047), vec3(0.168, 0.152, 0.074), smoothstep(0.25, 0.75, fine.g * 0.6 + tiny.g * 0.4 + dry * 0.5));
+    moor = mix(moor, vec3(0.112, 0.082, 0.062), 0.8 * smoothstep(0.5, 0.66, mid.b * 0.45 + fine.b * 0.35 + tiny.b * 0.2));
+    moor = mix(moor, vec3(0.205, 0.19, 0.17) * (0.8 + 0.4 * nS), 0.85 * smoothstep(560.0, 900.0, h + (fine.r - 0.5) * 300.0 + (tiny.r - 0.5) * 220.0 + rise * 500.0));
+    hill = mix(hill, moor, wild);
+    // fields end field by field at the foot of the hills, at a heath and at the shore
+    lowland = mix(lowland, max(plain, 1.0 - smoothstep(96.0, 110.0, h + (nM - 0.5) * 34.0 + (fine.a - 0.5) * 70.0 + own * 56.0)), wild);
+    heath = wild * smoothstep(0.585, 0.605, mid.b * 0.5 + fine.b * 0.36 + tiny.b * 0.14 + own * 0.07 - 0.3 * open);
+    lowland *= 1.0 - heath;
+    vec3 scrub = mix(moor, mix(vec3(0.122, 0.094, 0.058), vec3(0.152, 0.146, 0.068), smoothstep(0.35, 0.65, nM)), 0.55);              // heather and dead grass, with gorse and birch
+    hill = mix(hill, mix(scrub, vec3(0.046, 0.062, 0.027), 0.8 * smoothstep(0.55, 0.64, nM * 0.45 + nS * 0.2 + tiny.r * 0.35)), heath);
+  }
+  vec3 col = mix(hill, field, lowland);
+
+  // The shore: sand, dune grass, marsh and rough grass, then the fields. Not at the flat field of Skyhaven.
+  float sea = 1.0 - smoothstep(-2600.0, -600.0, p.y), river = 1.0 - smoothstep(900.0, 2600.0, abs(p.x - 43200.0)), sandTop = -0.8 * wild * (1.0 - sea);
+  if (shore < 900.0 && h < 60.0) {
+    float width = (60.0 + 420.0 * fine.r * fine.r + 210.0 * (tiny.b - 0.5)) * mix(0.5, 1.0, max(sea, river)) + (own + 0.2) * 190.0;
+    coast = 1.0 - smoothstep(width * 0.9, width + 6.0, shore + (nS - 0.5) * 40.0);
+    float marsh = max((1.0 - smoothstep(0.028, 0.05, rise)) * smoothstep(0.42, 0.56, fine.g * 0.7 + tiny.g * 0.3), river * (1.0 - sea) * smoothstep(0.3, 0.45, fine.g)) * (1.0 - smoothstep(6.0, 12.0, h + 4.0 + 8.0 * (tiny.r - 0.5)));
+    vec3 rough = mix(vec3(0.098, 0.122, 0.052), vec3(0.178, 0.166, 0.092), smoothstep(0.3, 0.7, nM * 0.6 + tiny.r * 0.4));
+    rough = mix(rough, vec3(0.05, 0.068, 0.03), 0.75 * smoothstep(0.6, 0.68, nM * 0.5 + tiny.a * 0.5));                          // gorse and thorn
+    vec3 wet = mix(vec3(0.078, 0.094, 0.045), vec3(0.128, 0.112, 0.062), nS);
+    wet = mix(vec3(0.07, 0.066, 0.052), wet, smoothstep(0.012, 0.035, abs(nM - 0.5)));                                          // creeks
+    col = mix(col, mix(rough, wet, marsh), coast);
+    float dune = smoothstep(0.38, 0.75, fine.a) * sea * (1.0 - marsh);
+    col = mix(col, vec3(0.235, 0.205, 0.135), coast * dune * (1.0 - smoothstep(30.0, 170.0, shore + (nM - 0.5) * 160.0)));
+    col = mix(col, mix(vec3(0.17, 0.155, 0.13), vec3(0.27, 0.25, 0.21), nS), sea * smoothstep(0.085, 0.12, rise) * (1.0 - smoothstep(60.0, 150.0, shore)));     // low cliffs
+    sandTop += 2.6 * dune;
+  }
+
+  if (wild > 0.0) fo = mix(fo, 0.61 + (fo - (nM - 0.5) * 0.2 + own * 0.22 * lowland - 0.6) * 3.2, wild);      // the edge of a wood is sharp and often follows a field
   float forest = smoothstep(0.5, 0.72, fo) * (1.0 - smoothstep(650.0, 850.0, h + nM * 120.0));
-  col = mix(col, mix(vec3(0.016, 0.031, 0.016), vec3(0.056, 0.085, 0.033), nM), forest);
+  vec3 trees = mix(vec3(0.016, 0.031, 0.016), vec3(0.056, 0.085, 0.033), nM);
+  if (wild > 0.0) trees = mix(trees, mix(vec3(0.019, 0.035, 0.02), vec3(0.062, 0.084, 0.031), smoothstep(0.42, 0.58, mid.a * 0.5 + fine.r * 0.3 + tiny.a * 0.2 - smoothstep(150.0, 500.0, h) * 0.2)) * (0.72 + 0.56 * nM), wild);      // spruce or oak
+  if (forest * wild > 0.0) {                                               // the tops of the trees: light crowns and dark gaps
+    float lod = log2(max(px, 0.01) * 0.86), crowns = textureLod(uNoise, p / 297.0 + apart.xy, lod).g;
+    if (noTile > 0.0) crowns = mix(crowns, textureLod(uNoise, p / 297.0 + apart.zw, lod).g, noTile);
+    trees *= 1.0 + wild * 2.3 * (crowns - 0.5);
+    forest *= 1.0 - wild * (1.0 - smoothstep(50.0, 130.0, shore + (nM - 0.5) * 160.0));      // the wind of the sea keeps the first metres open
+  }
+  col = mix(col, trees, forest);
+  // the sun side of a hill is dry and light, the north side is dark; wet and dry country; so two equal hills do not look equal
+  float sunny = clamp(vWNrm.z * 7.0, -1.0, 1.0) * wild;
+  col *= (vec3(1.0) + dry * vec3(0.56, 0.16, -0.24)) * (vec3(1.0) + sunny * vec3(0.15, 0.10, 0.02)) * (1.0 + wild * (0.34 * (mid.g - 0.5) + 0.3 * (big.b - 0.5)));
 
   float rock = smoothstep(0.10, 0.26, slope + (nM - 0.5) * 0.08) * smoothstep(60.0, 250.0, h);
   col = mix(col, mix(vec3(0.19, 0.17, 0.155), vec3(0.32, 0.30, 0.27), nS), rock);
   // from far away the small pattern repeats: large shapes too, so that the snow line does not look like a row of tiles
   float drift = nM, away = farLand(p, 16000.0);
-  if (away > 0.0) drift = mix(nM, 0.5 + 0.35 * (nM - 0.5) + 0.9 * (texture2D(uNoise, mat2(0.71, 0.70, -0.70, 0.71) * p / 6100.0).r - 0.5) + 0.7 * (texture2D(uNoise, mat2(0.42, -0.91, 0.91, 0.42) * p / 2630.0).g - 0.5), away);
+  if (away > 0.0) drift = mix(nM, 0.5 + 0.35 * (nM - 0.5) + 1.2 * (fine.a - 0.5) + 1.6 * (mid.a - 0.5) + 0.6 * (tiny.g - 0.5), away);
   float snow = smoothstep(880.0, 1020.0, h + (drift - 0.5) * 260.0) * (1.0 - smoothstep(0.30, 0.5, slope));
   col = mix(col, vec3(0.88, 0.90, 0.95), snow);
-  col = mix(col, vec3(0.31, 0.253, 0.17), 1.0 - smoothstep(-3.6, -2.2, h + (nS - 0.5) * 0.8));
+  col = mix(col, mix(vec3(0.31, 0.253, 0.17), vec3(0.135, 0.125, 0.075), wild * (1.0 - sea) * 0.9), 1.0 - smoothstep(-3.6, -2.2, h + (nS - 0.5) * 0.8 - sandTop));      // sand, or the mud of a lake
 
   // small city: streets and blocks
   float city = 1.0 - smoothstep(uCity.z * 0.9, uCity.z * 1.08, length(p - uCity.xy) + (nM - 0.5) * 300.0);
@@ -449,13 +562,15 @@ vec3 terrainColor() {
     if (d < edgeD) { edgeD = d; s = o; strip = SITE_STRIP[i]; }
   }
   float lawn = 1.0 - smoothstep(-45.0, 160.0, edgeD + nM * 100.0);
+  float verge = 1.0 - smoothstep(strip - 1.0, strip + 4.0, abs(s.y) + nS * 1.8);
+  if (lawn > 0.0) {
   vec3 mown = mix(vec3(0.048, 0.081, 0.032), vec3(0.153, 0.135, 0.068), smoothstep(0.18, 1.1, nM * 0.65 + nS * 0.42 + nL * 0.19));
   float stripe = sin(s.y * 0.393 + 0.1 * nS);
   mown *= 0.86 + 0.28 * texture2D(uNoise, s * vec2(0.003, 0.049)).g;
   mown *= (1.0 + 0.096 * stripe * (1.0 - smoothstep(650.0, 1400.0, dist))) * (0.85 + 0.30 * nL);
-  float verge = 1.0 - smoothstep(strip - 1.0, strip + 4.0, abs(s.y) + nS * 1.8);
   mown = mix(mown, vec3(0.14, 0.108, 0.064), verge);
   col = mix(col, mown, lawn);
+  }
 
   // Preserve the field boundaries and their albedo. Break up the surface
   // within each parcel using aerial captures at two unrelated ground scales.
@@ -463,35 +578,36 @@ vec3 terrainColor() {
   vec2 rotated = mat2(0.8, -0.6, 0.6, 0.8) * warp;
   float earthMix = smoothstep(0.38,0.72,r) * (1.0 - forest) * (1.0 - lawn);
   vec2 patchUV = warp / 173.0 + id * 0.387 * (1.0 - step(0.01, lawn));
-  float meadow = texture2D(meadow_diff, rotated / 327.0).g / 0.122;
-  float dirt = texture2D(earth_diff, patchUV).r / 0.205;
-  float region = texture2D(earth_diff, rotated / 1397.0).r / 0.205;
+  float meadow = loose(meadow_diff, rotated / 327.0).g / 0.122;
+  float dirt = texture2D(earth_diff, patchUV).r / 0.205, high = 1.0 - 0.6 * wild * smoothstep(250.0, 1400.0, dist);      // high up only their marks are left, and those look the same in each field
+  float region = loose(earth_diff, rotated / 1397.0).r / 0.205;
   float altitude = smoothstep(60.0, 800.0, dist);
-  float variation = (meadow - 1.0) * meadowReady * (0.41 - 0.17 * earthMix)
-                  + (dirt - 1.0) * earthReady * (0.19 + 0.27 * earthMix)
+  float variation = (meadow - 1.0) * meadowReady * (0.41 - 0.17 * earthMix) * high
+                  + (dirt - 1.0) * earthReady * (0.19 + 0.27 * earthMix) * high
                   + (region - 1.0) * earthReady * 0.26 * altitude;
   col *= 1.0 + clamp(variation, -0.46, 0.48) * (1.0 - max(snow, max(city, town * 0.7)));
 
   // Resolve blades and soil in the last few metres. Low-frequency colour is
   // supplied by the underlying terrain so distant mips don't shift the palette.
+  float nearMix = (1.0 - smoothstep(70.0,350.0,dist)) * (1.0 - max(snow, city));
+  turfAmount = 0.0;
+  if (dist < 350.0) {
   vec2 st = vec2(vNear.x, -vNear.y);
   vec3 closeGrass = texture2D(turf_diff, st / 2.15 + uPh[1]).rgb / vec3(0.119,0.153,0.031);
   vec3 wild = texture2D(pasture_diff, mat2(0.6,-0.8,0.8,0.6) * st / 4.36 + uPh[2]).rgb / vec3(0.31,0.229,0.102);
   vec3 mud = texture2D(soil_diff, st / 2.7 + uPh[3]).rgb / vec3(0.174,0.106,0.049);
-  float nearMix = (1.0 - smoothstep(70.0,350.0,dist)) * (1.0 - max(snow, city));
   float bare = max(earthMix, verge * lawn * 0.78);
   float cut = lawn * (1.0 - bare) * clamp(0.66 + nS * 0.5,0.0,1.0);
   vec3 blades = mix((wild - 1.0) * pastureReady, (closeGrass - 1.0) * turfReady, cut);
   vec3 micro = mix(blades, (mud - 1.0) * soilReady, bare);
   col *= 1.0 + nearMix * clamp(micro * 0.69, -0.78, 1.4);
   turfAmount = nearMix * turfReady * cut;
+  }
   return col * (0.49 + 0.41 * nS + 0.42 * nF + 0.19 * nM);
 }
-`.replace('SITE_CONSTS', () => {
+`.replace(' + WOOD_SUM', () => `${woodSum(WOODS.slice(3, 4))} + ${WOODS[4][4].toFixed(3)} * (tiny.${'rgba'[WOODS[4][3]]} - 0.5)`).replaceAll('DISTRICT', DISTRICT.toFixed(1)).replace('SITE_CONSTS', () => {
   const f = (v) => { const t = String(v); return /[.e]/.test(t) ? t : t + '.0'; }, L = Object.values(SITES), vec = (a) => `vec4(${a.map(f).join(', ')})`;
-  return `#define SITE_N ${L.length}
-const vec4 SITE_AT[SITE_N] = vec4[SITE_N](${L.map((q) => vec([q.frame.x, q.frame.z, q.frame.c, q.frame.s])).join(', ')});
-const vec4 SITE_LAWN[SITE_N] = vec4[SITE_N](${L.map((q) => vec(LOOK[q.id].lawn)).join(', ')});
+  return `const vec4 SITE_LAWN[SITE_N] = vec4[SITE_N](${L.map((q) => vec(LOOK[q.id].lawn)).join(', ')});
 const float SITE_STRIP[SITE_N] = float[SITE_N](${L.map((q) => { const w = (q.def || HOME_DEF).runway; return f(w.width / 2 + w.shoulder); }).join(', ')});`;
 });
 
@@ -523,7 +639,7 @@ function loadSurfaceMaps(aniso) {
         if (disposed) { texture.dispose(); return; }
         texture.colorSpace = map === 'diff' ? THREE.SRGBColorSpace : THREE.NoColorSpace;
         texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
-        texture.anisotropy = Math.min(aniso, map === 'diff' ? 8 : 4);
+        texture.anisotropy = Math.min(aniso, map === 'diff' && key !== 'meadow' && key !== 'earth' ? 8 : 4);
         texture.minFilter = THREE.LinearMipmapLinearFilter;
         texture.generateMipmaps = true;
         owned.push(texture);
@@ -779,10 +895,10 @@ function finishSurfaces(root, tex, weather, scans) {
         uniform float wWet, wCover, wBase, wDusk, wMoon, wKey, wLampLv;
         uniform vec4 wSiteAt, wSiteLit;              // the nearest airport: place and angle in the active frame, area under its lamps
         ${paved ? 'uniform vec4 uPools[6]; uniform float uHalf;' : ''}
-        ${FRAME_GLSL}${LAMPS_GLSL}
+        ${FRAME_GLSL}${LAMPS_GLSL}${terrain ? LAND_GLSL : ''}
       ` + shader.fragmentShader.replace('#include <fog_fragment>', `
         float path = length(vSurface - cameraPosition);
-        float airDepth = path * fogDensity * (0.38 + 0.62 * exp(-max(cameraPosition.y + wDy, 0.0) / 2800.0));
+        float airDepth = path * fogDensity * mix(0.78, 1.0, exp(-max(vSurface.y + wDy, 0.0) / 420.0)) * (0.38 + 0.62 * exp(-max(cameraPosition.y + wDy, 0.0) / 2800.0));
         float transmission = exp(-1.0 * airDepth - 0.77 * airDepth * airDepth);
         gl_FragColor.rgb = mix(fogColor, gl_FragColor.rgb, transmission);`);
       if (terrain || paved) shader.fragmentShader = shader.fragmentShader.replace('#include <opaque_fragment>', `
@@ -858,6 +974,7 @@ function finishSurfaces(root, tex, weather, scans) {
 }
 
 const depthTexture = (data) => { const t = new THREE.DataTexture(data, DEPTH_N, DEPTH_N, THREE.RedFormat); t.minFilter = t.magFilter = THREE.LinearFilter; t.needsUpdate = true; return t; };
+function randTexture() { const t = new THREE.DataTexture(RAND, RAND_N, RAND_N, THREE.RGBAFormat); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.minFilter = t.magFilter = THREE.LinearFilter; t.needsUpdate = true; return t; }
 function lampTexture(data) {
   const t = new THREE.DataTexture(data, LAMP_N, LAMP_N, THREE.RGFormat);
   t.minFilter = THREE.LinearMipmapLinearFilter; t.magFilter = THREE.LinearFilter; t.generateMipmaps = true; t.anisotropy = 4; t.needsUpdate = true;
@@ -881,14 +998,19 @@ function buildWater(normTex, weather) {
       #include <common>
       #include <logdepthbuf_pars_fragment>
       varying vec3 ocean;
-      uniform vec3 wFog, wSun, wLight, wZen;
-      uniform float clock, wDensity, wWet, wLampLv;
-      uniform sampler2D waves, wDepth, wDepthB;
-      ${FRAME_GLSL}${LAMPS_GLSL}
+      uniform vec3 wFog, wSun, wLight, wGround, wZen;
+      uniform float clock, wDensity, wWet, wLampLv, wMoon;
+      uniform sampler2D waves, wDepth, wDepthB, wNoise;
+      ${FRAME_GLSL}${LAMPS_GLSL}${LAND_GLSL}
       float deepAt(sampler2D t, vec2 p, float x0) { return max(texture2D(t, (p - vec2(x0, 0.0)) / vec2(36000,20000) + 0.5).r, smoothstep(16000.0,18000.0,abs(p.x - x0))); }
       void main(){
         #include <logdepthbuf_fragment>
         vec2 p = toWorld(ocean.xz);                             // waves, shore and lamps count in the world, so the rays turn too
+        // Depth of the lakes: homeHeight() in world-terrain.js without the hills in the south (they only make the ground higher).
+        float down = -29.0 - 36.0 * sin(p.x * 0.0007 + 1.3) * cos(p.y * 0.0009 + 0.5) - 18.0 * sin(p.x * 0.0021 + p.y * 0.0017) - 7.2 * sin(p.x * 0.006 - p.y * 0.005 + 2.0);
+        // The plane of the sea goes on under the land, and with this depth buffer the card does not see that it is hidden. Stop early where the ground is surely higher (more spare metres far away: the mesh is coarse there).
+        vec4 out4 = abs(p.xyxy - wMap);                         // the land mesh ends 80 km from the centre of its patch, the sea goes on
+        if (max(max(out4.x, out4.y), max(out4.z, out4.w)) < 78000.0 && p.y > -2990.0 && abs(p.x - 43200.0) > 1500.0 && down < -8.0 - 0.0016 * length(cameraPosition - ocean)) discard;
         vec3 v = normalize(cameraPosition - ocean); v.xz = turnW(v.xz);
         vec3 sunW = wSun; sunW.xz = turnW(sunW.xz);
         vec2 shift = clock * vec2(0.024, 0.011);
@@ -903,6 +1025,13 @@ function buildWater(normTex, weather) {
         float deep = deepAt(wDepth, p, wMap.x);
         if (wMix < 1.0) deep = mix(deepAt(wDepthB, p, wMap.z), deep, wMix);
         vec3 water = mix(vec3(0.022, 0.11, 0.101), vec3(0.009, 0.049, 0.069), deep);
+        float reeds = 0.0; vec3 reedCol = vec3(0.0);
+        float lake = smoothstep(-3400.0, -1800.0, p.y) * smoothstep(1500.0, 3500.0, abs(p.x - 43200.0));
+        if (lake > 0.0) { vec4 k = landNoise(p / 3700.0); water = mix(water, mix(vec3(0.052, 0.056, 0.03), vec3(0.026, 0.094, 0.062), smoothstep(0.35, 0.65, k.r)) * (0.6 + 0.8 * k.g), 0.75 * lake * smoothstep(0.25, 0.6, k.b));     // peat, algae or clear water
+          // Reeds stand in the shallow parts. All lakes come from the waves of the height formula, so their shapes come again; the reeds do not.
+          vec4 k2 = landNoise(p / 620.0), k3 = landNoise(mat2(0.8, 0.6, -0.6, 0.8) * p / 130.0);
+          float bed = lake * smoothstep(3600.0, 6200.0, max(abs(p.x), abs(p.y) + 900.0)) * (16.0 * smoothstep(0.42, 0.66, 0.6 * landNoise(p / 1500.0).a + 0.4 * k2.r) + 3.0 * (k2.g - 0.45));
+          reeds = smoothstep(-0.25, 0.35, bed + 2.6 * (k3.r - 0.5) - down); reedCol = mix(vec3(0.06, 0.1, 0.03), vec3(0.155, 0.146, 0.056), 0.5 * k2.b + 0.5 * texture2D(wNoise, p / 910.0).r) * (0.45 + 1.1 * texture2D(wNoise, mat2(0.8, 0.6, -0.6, 0.8) * p / 370.0).g); }
         vec3 col = mix(water * wLight, reflected, f);
         float glint = clamp(dot(sunW,r), 0.0, 1.0);
         col += wLight * (pow(glint, 300.0) * 1.8 + pow(glint, 2400.0) * 14.0) * smoothstep(-0.02,0.13,wSun.y);
@@ -916,6 +1045,14 @@ function buildWater(normTex, weather) {
         gl_FragColor = vec4(mix(wFog, col, exp(-air * 0.85 - air * air * 0.65)), 1.0);
         #include <tonemapping_fragment>
         #include <colorspace_fragment>
+        if (reeds > 0.0) {                                    // the light and the haze of the land (finishSurfaces), not of the water
+          vec3 haze = wFog; reedCol *= wGround; reedCol = mix(reedCol, dot(reedCol, vec3(0.27, 0.6, 0.13)) * vec3(0.84, 0.96, 1.26), 0.8 * wMoon);
+          #ifdef TONE_MAPPING
+            reedCol = toneMapping(reedCol); haze = toneMapping(haze);
+          #endif
+          float thick = length(cameraPosition - ocean) * wDensity * (0.38 + 0.62 * exp(-max(cameraPosition.y + wDy, 0.0) / 2800.0));
+          gl_FragColor.rgb = mix(gl_FragColor.rgb, mix(linearToOutputTexel(vec4(haze, 1.0)).rgb, linearToOutputTexel(vec4(reedCol, 1.0)).rgb, exp(-thick - 0.77 * thick * thick)), reeds);      // the haze has the same colour as over open water
+        }
       }`,
   });
   const mesh = new THREE.Mesh(new THREE.PlaneGeometry(180000, 180000), mat);
@@ -1009,7 +1146,7 @@ function buildScenery(scene, tex, lights) {      // lights: a LandLights set
   }
   for (let k = 0; k < 420; k++) {   // farms
     const x = (rnd() * 2 - 1) * 12000, z = (rnd() * 2 - 1) * 9000 + 2000;
-    if (forestF(x, z) > 0.35) continue;
+    if (homeForestF(x, z) > 0.35) continue;
     house(x, z, false);
     if (rnd() < 0.6) house(x + 18 + rnd() * 14, z + (rnd() - 0.5) * 30, true);
   }
@@ -2447,8 +2584,8 @@ export function createWorld(scene, renderer, opts = {}) {
   const frameU = { wFrame: v4(0, 0, 1, 0), wDy: { value: 0 } };
   const weather = {
     ...frameU,
-    wNoise: { value: noise }, wCloud: { value: field }, wSun: { value: new THREE.Vector3() },
-    wLight: { value: new THREE.Color() }, wFog: { value: new THREE.Color() }, wZen: { value: new THREE.Color() },
+    wNoise: { value: noise }, wRand: { value: randTexture() }, wCloud: { value: field }, wSun: { value: new THREE.Vector3() },
+    wLight: { value: new THREE.Color() }, wGround: { value: new THREE.Color() }, wFog: { value: new THREE.Color() }, wZen: { value: new THREE.Color() },
     wDrift: { value: new THREE.Vector2() }, wCover: { value: 0 }, wWet: { value: 0 },
     wDusk: { value: 0 }, wBase: { value: 0 }, wDensity: { value: 0 },
     wMoon: { value: 0 }, wKey: { value: 1 }, wLampLv: { value: 0 },     // night: 0..1 deep night, cloud shadow strength, street lights on
@@ -2739,6 +2876,7 @@ export function createWorld(scene, renderer, opts = {}) {
       hemi.groundColor.setRGB(lerp(0.10, 0.36, day), lerp(0.11, 0.33, day), lerp(0.16, 0.27, day));
       hemi.intensity = lerp(0.28, 1.36, day) * (1 - 0.10 * shade) * (1 - 0.2 * rainAmt) + flash * 5;
       hemi.color.lerp(cTmp.setRGB(0.60, 0.70, 0.92), deep); hemi.groundColor.lerp(cTmp.setRGB(0.26, 0.25, 0.25), deep); hemi.intensity += 0.13 * deep;
+      weather.wGround.value.copy(hemi.color).multiplyScalar(hemi.intensity / Math.PI).add(cTmp.copy(sun.color).multiplyScalar(sun.intensity * Math.max(0, keyDir.y) / Math.PI)).add(cTmp.copy(moon.color).multiplyScalar(moon.intensity * moonDir.y / Math.PI));      // light on flat ground, for the reeds in the water shader
       for (const l of apronLamps) { l.intensity = here ? l.userData.on * (55 * night + 45 * deep) : 0; if (here) l.position.copy(l.userData.at); }      // main.js borrows a lamp for the menu
 
       // ---- sky dome and stars

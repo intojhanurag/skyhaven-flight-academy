@@ -87,11 +87,36 @@ export function depthMap(X0) {
 }
 
 // ---------------------------------------------------------------- what grows and stands where
+// Random numbers of the land: 256 x 256 cells of four bytes. The terrain shader reads the same table, so a wood on the ground and its trees are in one place.
+// One smooth reading is noise that comes again only after 256 cells (1,700 km for the largest woods).
+export const RAND_N = 256;
+export const RAND = (() => { const r = rng(40961), a = new Uint8Array(RAND_N * RAND_N * 4); for (let k = 0; k < a.length; k++) a[k] = r() * 256; return a; })();
+const cellRand = (i, j, c) => RAND[((j & 255) * RAND_N + (i & 255)) * 4 + c] / 255;
+/** Smooth noise 0..1 at a point counted in cells. c: 0..3, four fields that have nothing in common. */
+export function landNoise(u, v, c) {
+  const i = Math.floor(u), j = Math.floor(v), fx = u - i, fy = v - j, x = fx * fx * (3 - 2 * fx), y = fy * fy * (3 - 2 * fy);
+  return lerp(lerp(cellRand(i, j, c), cellRand(i + 1, j, c), x), lerp(cellRand(i, j + 1, c), cellRand(i + 1, j + 1, c), x), y);
+}
+/** Layers of the woods: cos and sin of the grid angle, size of a cell in metres, field, weight. The shader is made from this list too: the first three in the vertices, the last one is its `tiny`. */
+export const WOODS = [[0.88, 0.475, 23000, 3, 1.2], [0.83, -0.558, 6700, 0, 2.3], [0.35, 0.937, 2300, 1, 1.7], [0.97, -0.243, 830, 2, 1.2], [0.94, 0.34, 410, 3, 0.8]];
+// Round the airports there are fields and only small woods.
+export const WOOD_BASE = -0.14, HOME_WOODS = [4500, 9500];      // the woods that everybody knows stay to 4.5 km from Skyhaven
+/** The woods round Skyhaven. */
+export const homeForestF = (x, z) => Math.sin(x * 0.0011 + 1.7) * Math.sin(z * 0.0013 + 0.4) + 0.6 * Math.sin(x * 0.0031 - z * 0.0027 + 2.1) + 0.35 * Math.sin(x * 0.0083 + z * 0.0071);
 /** Forest density field. The same formula is in the terrain shader. */
 export function forestF(x, z) {
-  const far = sstep(40000, 52000, Math.max(Math.abs(x), Math.abs(z))), px = x + far * 1900 * Math.sin(z * 0.00023 + 0.6), pz = z + far * 1700 * Math.sin(x * 0.00019 + 2.2);      // away from Skyhaven the pattern does not repeat
-  return far * (0.5 * Math.sin(px * 0.00041 + 1.1) * Math.sin(pz * 0.00033 + 0.7) + 0.5 * Math.sin(px * 0.00071 + pz * 0.00113 + 1.3) + 0.4 * Math.sin(px * 0.00157 - pz * 0.00067 + 0.4)) + (1 - 0.65 * far) * Math.sin(px * 0.0011 + 1.7) * Math.sin(pz * 0.0013 + 0.4) +
-    0.6 * Math.sin(px * 0.0031 - pz * 0.0027 + 2.1) + 0.35 * Math.sin(px * 0.0083 + pz * 0.0071);
+  const out = sstep(HOME_WOODS[0], HOME_WOODS[1], Math.max(Math.abs(x), Math.abs(z)));
+  let f = out < 1 ? (1 - out) * homeForestF(x, z) : 0;
+  if (out > 0) { let w = WOOD_BASE; for (const s of PADS) w -= 1.6 * (1 - sstep(2200, 5200, Math.hypot(x - s.frame.x, z - s.frame.z))); for (const [c, s, m, k, a] of WOODS) w += a * (landNoise((c * x + s * z) / m, (c * z - s * x) / m, k) - 0.5); f += out * w; }
+  return f;
+}
+/** Districts: cells of about 4.6 km. The fields of each one have their own direction, size and crops. The four by four cells round Skyhaven are one district (no numbers). Same formula in the shader. */
+export const DISTRICT = 4600;
+export function fieldTurn(x, z) {
+  const bend = (v, c) => (v + (landNoise(x / 2600, z / 2600, c) - 0.5) * 1700 + (landNoise(x / 640, z / 640, c + 2) - 0.5) * 420) / DISTRICT, gx = bend(x, 0), gz = bend(z, 1), ci = Math.floor(gx), cj = Math.floor(gz);
+  let best = 1e9, i = 0, j = 0;
+  for (let b = cj - 1; b <= cj + 1; b++) for (let a = ci - 1; a <= ci + 1; a++) { const d = (a + 0.25 + 0.5 * cellRand(a, b, 0) - gx) ** 2 + (b + 0.25 + 0.5 * cellRand(a, b, 1) - gz) ** 2; if (d < best) { best = d; i = a; j = b; } }
+  return i >= -2 && i < 2 && j >= -2 && j < 2 ? 0.349 : cellRand(i, j, 2) * Math.PI;
 }
 /** 0..1: the farmed high plain in the south. The same formula is in the terrain shader and in world-terrain.js. */
 export const plainF = (x, z) => (Math.abs(x) <= HOME_BOX && Math.abs(z) <= HOME_BOX ? 0 : sstep(44000, 64000, z + 3000 * Math.sin(x * 0.00011)));
@@ -282,7 +307,7 @@ export function growLand(land, out) {
   }
   for (let k = 0; k < 900; k++) {                 // single farms
     const x = (rnd() * 2 - 1) * 39000, z = -4500 + rnd() * 34000;
-    if (known(x, z) || Math.abs(z) < 900 || worldHeight(x, z) > 500 || forestF(x, z) > 0.5) continue;
+    if (known(x, z) || Math.abs(z) < 900 || worldHeight(x, z) > 500 || homeForestF(x, z) > 0.5) continue;      // homeForestF: the same farms, roads and ships as always
     lamp(x, z, 5, rnd() < 0.6 ? WARM : COOL, 0.5, 1); out?.farms.push([x, z]);
     if (rnd() < 0.5) lamp(x + 20, z + 25, 4, WARM, 0.3, 1);
   }
@@ -652,7 +677,7 @@ export class Land {
       tree(x, z, rnd() < sstep(20, 200, h) * 0.8 + 0.2 ? 0 : 1, 0.9 + rnd());
     }
     for (let k = 0; k < 150; k++) {               // hedges and rows of trees between the fields
-      const x = X0 + (rnd() - 0.5) * TILE, z = Z0 + (rnd() - 0.5) * TILE, a = rnd() * Math.PI, n = 6 + Math.floor(rnd() * 22), sp = 9 + rnd() * 8, bush = rnd() < 0.35, h = worldHeight(x, z);
+      const x = X0 + (rnd() - 0.5) * TILE, z = Z0 + (rnd() - 0.5) * TILE, a = fieldTurn(x, z) + (rnd() < 0.5 ? 0 : Math.PI / 2) + (rnd() - 0.5) * 0.12, n = 6 + Math.floor(rnd() * 22), sp = 9 + rnd() * 8, bush = rnd() < 0.35, h = worldHeight(x, z);
       if (h > 150 && plainF(x, z) < 0.5) continue;
       for (let s = 0; s < n; s++) tree(x + Math.cos(a) * s * sp + (rnd() - 0.5) * 4, z + Math.sin(a) * s * sp + (rnd() - 0.5) * 4, bush ? 1 : rnd() < 0.3 ? 0 : 1, bush ? 0.3 + rnd() * 0.25 : 0.8 + rnd() * 0.9);
     }
