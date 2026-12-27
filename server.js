@@ -109,6 +109,13 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
+// Render's free plan stops the server after 15 minutes with no visitor, and the next visitor can get "502".
+// On Render the server asks for its own public address every 10 minutes, from 05:30 to 00:30 India time (00:00 to 19:00 UTC).
+// At night it sleeps: the free plan has 750 server hours each month for the full account. The job keep-awake.yml wakes it in the morning.
+const SELF = process.env.RENDER_EXTERNAL_URL;
+if (SELF) setInterval(() => { if (new Date().getUTCHours() < 19) fetch(SELF + '/config.json').catch(() => {}); }, 10 * 60e3);
+process.on('SIGTERM', () => process.exit(0));   // stop at once when the host stops the server
+
 server.listen(PORT, () => {
   console.log('\n  SKYHAVEN FLIGHT ACADEMY is running.\n');
   console.log(`  You:      http://localhost:${PORT}`);
