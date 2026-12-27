@@ -104,7 +104,8 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'HEAD') { res.end(); return; }
     res.end(await readFile(file));
   } catch (e) {
-    res.writeHead(500).end('Server error');
+    if (!res.headersSent) res.writeHead(500);   // after the headers are sent, writeHead throws and stops the server
+    res.end();
   }
 });
 
